@@ -1,4 +1,6 @@
 <mujoco model="google_robot_bartender_scene">
+  <!-- <option timestep="0.001"/>  -->
+
   <include file="robot.xml"/>
 
   <statistic center="0 0 1.1" extent="4"/>
@@ -118,10 +120,10 @@
       </body>
 
       <!-- 4. RIGHT BAR -->
-      <body name="bar_right" pos="2.0 0 0.5">
+      <!-- <body name="bar_right" pos="2.0 0 0.5">
         <geom type="box" size="0.3 1.7 0.5" material="bar_base_mat" mass="1000"/>
         <geom type="box" pos="0 0 0.525" size="0.35 1.65 0.025" material="countertop_mat" mass="50"/>
-      </body>
+      </body> -->
     </body>
 
   </worldbody>

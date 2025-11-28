@@ -25,6 +25,7 @@ class BartenderController:
         self.local_planner = LocalPlanner(model, data)
 
         self.current_path = None
+        self.visualizer = None
 
     def _load_waypoints(self, config_path):
         """Load waypoints from configuration file."""
@@ -53,6 +54,9 @@ class BartenderController:
         self.current_path = self.global_planner.plan(current_pose, goal_pose)
         self.local_planner.reset()
 
+        if self.visualizer:
+            self.visualizer.visualize_path(self.current_path, 0)
+
     def execute_step(self):
         """
         Execute one step of the control loop.
@@ -69,13 +73,19 @@ class BartenderController:
         if control is not None:
             self._apply_control(control)
 
+        if self.visualizer:
+            self.visualizer.visualize_path(
+                self.current_path,
+                self.local_planner.current_waypoint_idx
+            )
+
         return control
 
     def _get_current_pose(self):
         """
         Get the current end effector pose from MuJoCo data.
-        Placeholder implementation - returns mock pose.
         """
+        # TODO: Replace placeholder
         return {
             'position': [0.0, 0.0, 0.5],
             'orientation': [1.0, 0.0, 0.0, 0.0]
@@ -86,4 +96,5 @@ class BartenderController:
         Apply control command to the robot.
         Placeholder implementation - prints control.
         """
+        # TODO
         pass

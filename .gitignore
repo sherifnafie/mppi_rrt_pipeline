@@ -1,1 +1,38 @@
+# Virtual environment
 venv/
+env/
+ENV/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs and databases
+*.log
+*.sqlite
+*.db
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Project specific
+*.avi
+*.mp4
+recordings/
+
+# AIs
+*.claude
