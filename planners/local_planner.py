@@ -1,9 +1,10 @@
 import numpy as np
+from planners.controllers import MPPIController
 
 class LocalPlanner:
     """
-    Placeholder for local motion planner (MPPI will be implemented here).
-    Responsible for generating control commands to follow the global path.
+    Local motion planner that uses an MPPI-style controller to follow the
+    global path while accounting for collisions and waypoint timing.
     """
 
     def __init__(self, model, data):
@@ -16,7 +17,16 @@ class LocalPlanner:
         """
         self.model = model
         self.data = data
-        self.current_waypoint_idx = 0
+        self.path = []
+        self.path_progress = 0.0  # in waypoint index units
+        self.dt = model.opt.timestep
+        self.mppi = MPPIController(model)
+
+    def set_path(self, path):
+        """Set or replace the active path."""
+        self.path = path or []
+        self.path_progress = 0.0
+        self.mppi.reset()
 
     def compute_control(self, current_state, path):
         """
@@ -29,39 +39,31 @@ class LocalPlanner:
         Returns:
             Control command (joint velocities or torques)
         """
-        if self.current_waypoint_idx >= len(path):
+        if path is not self.path:
+            self.set_path(path)
+
+        if not self.path:
+            print("[LocalPlanner] No active path")
+            return None
+
+        control = self.mppi.compute_control(current_state, self.path, self.path_progress)
+
+        # Advance along the path at the configured waypoint rate.
+        self.path_progress = min(len(self.path) - 1, self.path_progress + self.dt * self.mppi.waypoints_per_second)
+
+        if self._reached_goal(current_state):
             print("[LocalPlanner] Path completed")
             return None
 
-        target_waypoint = path[self.current_waypoint_idx]
-        control = self._placeholder_mppi(current_state, target_waypoint)
-
-        if self._reached_waypoint(current_state, target_waypoint):
-            self.current_waypoint_idx += 1
-            print(f"[LocalPlanner] Reached waypoint {self.current_waypoint_idx}/{len(path)}")
-
         return control
 
-    def _placeholder_mppi(self, current_state, target_waypoint):
-        """
-        Placeholder for MPPI algorithm.
-        Currently returns a simple proportional control.
-        """
+    def _reached_goal(self, current_state, threshold=0.05):
+        """Check if current configuration is close enough to the final goal."""
         current_qpos = np.array(current_state['qpos'])
-        target_qpos = np.array(target_waypoint['qpos'])
-
-        position_error = target_qpos - current_qpos
-        control = position_error * 0.1
-
-        return control
-
-    def _reached_waypoint(self, current_state, target_waypoint, threshold=0.05):
-        """Check if current configuration is close enough to target waypoint."""
-        current_qpos = np.array(current_state['qpos'])
-        target_qpos = np.array(target_waypoint['qpos'])
+        target_qpos = np.array(self.path[-1]['qpos'])
         distance = np.linalg.norm(target_qpos - current_qpos)
         return distance < threshold
 
     def reset(self):
         """Reset the local planner state."""
-        self.current_waypoint_idx = 0
+        self.set_path([])

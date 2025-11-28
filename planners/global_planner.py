@@ -125,7 +125,7 @@ class GlobalPlanner:
         Placeholder for RRT* algorithm.
         Currently returns a simple linear interpolation in configuration space.
         """
-        num_waypoints = 5
+        num_waypoints = 50
         path = []
         for i in range(num_waypoints):
             alpha = i / (num_waypoints - 1)

@@ -59,7 +59,7 @@ class BartenderController:
 
         print(f"[Controller] Planning path to goal '{goal_name}'")
         self.current_path = self.global_planner.plan(current_state["qpos"], goal_qpos)
-        self.local_planner.reset()
+        self.local_planner.set_path(self.current_path)
 
         if self.visualizer:
             self.visualizer.visualize_path(self.current_path, 0)
@@ -83,7 +83,7 @@ class BartenderController:
         if self.visualizer:
             self.visualizer.visualize_path(
                 self.current_path,
-                self.local_planner.current_waypoint_idx
+                int(self.local_planner.path_progress)
             )
 
         return control
@@ -99,8 +99,24 @@ class BartenderController:
     def _apply_control(self, control):
         """
         Apply control command to the robot.
-        Placeholder implementation - prints control.
         """
-        # TODO
-        print(f"[Controller] Applying control: {control}")
-        pass
+        control = np.asarray(control).flatten()
+
+        ctrl = np.zeros(self.model.nu)
+
+        # Base actuators (velocity control)
+        base_len = min(3, control.shape[0])
+        ctrl[:base_len] = control[:base_len]
+
+        # Arm actuators (position control): send position targets (current + delta)
+        pos_ctrl_len = min(self.model.nu - 3, control.shape[0] - base_len)
+        if pos_ctrl_len > 0:
+            current_qpos = self.data.qpos[3 : 3 + pos_ctrl_len]
+            ctrl[3 : 3 + pos_ctrl_len] = current_qpos + control[base_len : base_len + pos_ctrl_len]
+
+        # Clip to actuator ctrl ranges
+        low = self.model.actuator_ctrlrange[:, 0]
+        high = self.model.actuator_ctrlrange[:, 1]
+        ctrl = np.clip(ctrl, low, high)
+
+        self.data.ctrl[: self.model.nu] = ctrl
