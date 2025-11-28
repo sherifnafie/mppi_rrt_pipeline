@@ -1,4 +1,5 @@
 import numpy as np
+import mujoco
 
 class GlobalPlanner:
     """
@@ -17,40 +18,36 @@ class GlobalPlanner:
         self.model = model
         self.data = data
 
-    def plan(self, start_pose, goal_pose):
+    def plan(self, start_qpos, goal_qpos):
         """
         Plan a global path from start to goal.
 
         Args:
-            start_pose: dict with 'position' and 'orientation' keys
-            goal_pose: dict with 'position' and 'orientation' keys
+            start_qpos: ndarray of shape (nq,)
+            goal_qpos: ndarray of shape (nq,)
 
         Returns:
             List of waypoints forming the path
         """
-        print(f"[GlobalPlanner] Planning path from {start_pose['position']} to {goal_pose['position']}")
+        print(f"[GlobalPlanner] Planning path in qpos space")
 
-        path = self._placeholder_rrt_star(start_pose, goal_pose)
+        path = self._placeholder_rrt_star(start_qpos, goal_qpos)
 
         print(f"[GlobalPlanner] Generated path with {len(path)} waypoints")
         return path
 
-    def _placeholder_rrt_star(self, start_pose, goal_pose):
+    def _placeholder_rrt_star(self, start_qpos, goal_qpos):
         """
         Placeholder for RRT* algorithm.
-        Currently returns a simple linear interpolation.
+        Currently returns a simple linear interpolation in configuration space.
         """
-        start_pos = np.array(start_pose['position'])
-        goal_pos = np.array(goal_pose['position'])
-
         num_waypoints = 5
         path = []
         for i in range(num_waypoints):
             alpha = i / (num_waypoints - 1)
-            position = (1 - alpha) * start_pos + alpha * goal_pos
+            qpos = (1 - alpha) * start_qpos + alpha * goal_qpos
             path.append({
-                'position': position.tolist(),
-                'orientation': start_pose['orientation']
+                "qpos": qpos,
             })
 
         return path

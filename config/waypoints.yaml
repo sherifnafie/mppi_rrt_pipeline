@@ -1,16 +1,8 @@
 waypoints:
-  # home:
-  #   position: [2.0, 0.0, 4.5]
-  #   orientation: [1.0, 0.0, 0.0, 0.0]
+  # qpos layout (nq = 12):
+  # [base_x, base_y, base_theta, joint_torso, joint_shoulder, joint_bicep,
+  #  joint_elbow, joint_forearm, joint_wrist, joint_gripper,
+  #  joint_finger_right, joint_finger_left]
 
-  # glass_pickup:
-  #   position: [2.3, 0.2, 4.3]
-  #   orientation: [1.0, 0.0, 0.0, 0.0]
-
-  # bottle_station:
-  #   position: [2.4, -0.1, 4.4]
-  #   orientation: [0.707, 0.0, 0.0, 0.707]
-  # 
   serving_position:
-    position: [1.93336488,-1.50221417,-1.88208571]
-    orientation: [-0.6064 , 0.6688, -1.8964, -1.2616, 2.3944, 0.3043, 0.1528]
+    qpos: [1.93336488,-1.50221417,-1.88208571, -0.6064 , 0.6688, -1.8964, -1.2616, 2.3944, 0.3043, 0.1528, 0.0, 0.0]

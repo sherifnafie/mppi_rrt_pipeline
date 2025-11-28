@@ -47,11 +47,14 @@ class BartenderController:
         Args:
             waypoint_name: Name of the target waypoint
         """
-        current_pose = self._get_current_pose()
-        goal_pose = self.get_waypoint(waypoint_name)
+        current_state = self._get_current_state()
+        goal_wp = self.get_waypoint(waypoint_name)
+        if "qpos" not in goal_wp:
+            raise ValueError(f"Waypoint '{waypoint_name}' missing required 'qpos' (length {self.model.nq})")
+        goal_qpos = np.array(goal_wp["qpos"], dtype=float)
 
         print(f"[Controller] Planning path to waypoint '{waypoint_name}'")
-        self.current_path = self.global_planner.plan(current_pose, goal_pose)
+        self.current_path = self.global_planner.plan(current_state["qpos"], goal_qpos)
         self.local_planner.reset()
 
         if self.visualizer:
@@ -67,8 +70,8 @@ class BartenderController:
         if self.current_path is None:
             return None
 
-        current_pose = self._get_current_pose()
-        control = self.local_planner.compute_control(current_pose, self.current_path)
+        current_state = self._get_current_state()
+        control = self.local_planner.compute_control(current_state, self.current_path)
 
         if control is not None:
             self._apply_control(control)
@@ -81,14 +84,12 @@ class BartenderController:
 
         return control
 
-    def _get_current_pose(self):
+    def _get_current_state(self):
         """
-        Get the current end effector pose from MuJoCo data.
+        Get the current robot configuration (qpos).
         """
-        # TODO: Replace placeholder
         return {
-            'position': [0.0, 0.0, 0.5],
-            'orientation': [1.0, 0.0, 0.0, 0.0]
+            "qpos": np.copy(self.data.qpos)
         }
 
     def _apply_control(self, control):
@@ -97,4 +98,5 @@ class BartenderController:
         Placeholder implementation - prints control.
         """
         # TODO
+        print(f"[Controller] Applying control: {control}")
         pass
