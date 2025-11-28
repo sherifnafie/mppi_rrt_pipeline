@@ -8,7 +8,7 @@ model = mujoco.MjModel.from_xml_path("bartender_scene.xml")
 data  = mujoco.MjData(model)
 
 controller = BartenderController(model, data)
-visualizer = WaypointVisualizer(controller.waypoints, model)
+visualizer = WaypointVisualizer(controller.goals, model)
 controller.visualizer = visualizer
 
 step_count = 0
@@ -21,11 +21,10 @@ def handle_key(key):
 
 with mujoco.viewer.launch_passive(model, data, key_callback=handle_key) as viewer:
     visualizer.attach(viewer)
-    controller.plan_to_waypoint("serving_position")
+    controller.plan_to_goal("serving_position")
 
     while viewer.is_running():
         control = controller.execute_step()
         mujoco.mj_step(model, data)
         viewer.sync()
         step_count += 1
-

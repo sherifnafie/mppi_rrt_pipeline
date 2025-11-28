@@ -4,12 +4,12 @@ import mujoco
 
 class WaypointVisualizer:
     """
-    Lightweight helper that renders transparent ghost robots at waypoint qpos.
+    Lightweight helper that renders transparent ghost robots at goal qpos.
     Rendering can be toggled at runtime to avoid cluttering the viewer.
     """
 
-    def __init__(self, waypoints, model, enabled=True):
-        self.waypoints = waypoints
+    def __init__(self, goals, model, enabled=True):
+        self.goals = goals
         self.model = model
         self.enabled = enabled
         self.viewer = None
@@ -20,12 +20,12 @@ class WaypointVisualizer:
         self.ghost_perturb = mujoco.MjvPerturb()
         self.ghost_data = mujoco.MjData(model)
         self.ghost_rgba = np.array([0.7, 0.7, 0.7, 0.25], dtype=np.float32)
-        self.ghost_qpos = self._extract_qpos(waypoints)
+        self.ghost_qpos = self._extract_qpos(goals)
 
-    def _extract_qpos(self, waypoints):
-        """Collect qpos arrays from waypoints (expects 'qpos')."""
+    def _extract_qpos(self, goals):
+        """Collect qpos arrays from goals (expects 'qpos')."""
         out = {}
-        for name, wp in waypoints.items():
+        for name, wp in goals.items():
             if "qpos" not in wp:
                 continue
             candidate = wp["qpos"]
@@ -42,7 +42,7 @@ class WaypointVisualizer:
         self._render()
 
     def toggle(self):
-        """Toggle waypoint rendering on/off."""
+        """Toggle goal rendering on/off."""
         self.enabled = not self.enabled
         self._render()
 
@@ -67,7 +67,7 @@ class WaypointVisualizer:
             self._render_ghosts(scene)
 
     def _render_ghosts(self, scene):
-        """Render transparent robot geoms at waypoint qpos entries."""
+        """Render transparent robot geoms at goal qpos entries."""
         idx = scene.ngeom
         for qpos in self.ghost_qpos.values():
             if idx >= scene.maxgeom:

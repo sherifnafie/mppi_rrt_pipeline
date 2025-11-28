@@ -1,4 +1,4 @@
-waypoints:
+goals:
   # qpos layout (nq = 12):
   # [base_x, base_y, base_theta, joint_torso, joint_shoulder, joint_bicep,
   #  joint_elbow, joint_forearm, joint_wrist, joint_gripper,

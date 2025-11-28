@@ -7,12 +7,12 @@ Framework for bartender robot motion planning with modular global and local plan
 ```
 ├── assets/
 ├── config/
-│   └── waypoints.yaml          # Configurable waypoints for the robot
+│   └── goals.yaml              # Configurable goal configurations (qpos)
 ├── planners/
 │   ├── global_planner.py       # Global planner (RRT*)
 │   └── local_planner.py        # Local planner (MPPI)
 ├── utils/
-│   └── visualizer.py           # Waypoint visualization in MuJoCo viewer
+│   └── visualizer.py           # Goal visualization (ghost robot) in MuJoCo viewer
 ├── scripts/                    
 ├── controller.py               # Main controller coordinating planners
 └── main.py                     # Main script
