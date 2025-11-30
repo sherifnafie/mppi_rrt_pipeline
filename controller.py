@@ -64,10 +64,6 @@ class BartenderController:
         if self.visualizer:
             self.visualizer.visualize_path(self.current_path, 0)
 
-    def plan_to_waypoint(self, waypoint_name):
-        """Backward compatibility wrapper."""
-        self.plan_to_goal(waypoint_name)
-
     def execute_step(self):
         """
         Execute one step of the control loop.
