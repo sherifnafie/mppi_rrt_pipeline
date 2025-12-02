@@ -1,3 +1,3 @@
-from .mppi_controller import MPPIController
+from .mppi import MPPI, MPPIConfig, PathInput
 
-__all__ = ["MPPIController"]
+__all__ = ["MPPI", "MPPIConfig", "PathInput"]
