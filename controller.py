@@ -2,6 +2,7 @@ import yaml
 import numpy as np
 from planners.global_planner import GlobalPlanner
 from planners.local_planner import LocalPlanner
+import time # DEBUG
 
 class BartenderController:
     """
@@ -26,6 +27,9 @@ class BartenderController:
 
         self.current_path = None
         self.visualizer = None
+
+        self.last_step_time = None # DEBUG
+        self.filtered_freq = None  # DEBUG
 
     def _load_goals(self, config_path):
         """Load goal configurations from file."""
@@ -67,10 +71,28 @@ class BartenderController:
     def execute_step(self):
         """
         Execute one step of the control loop.
-
-        Returns:
-            Control command or None if no active path
+        Returns the control command and prints the loop frequency.
         """
+
+        # --- Frequency Debugging ---
+        now = time.time()
+
+        if self.last_step_time is not None:
+            dt = now - self.last_step_time
+            freq = 1.0 / dt if dt > 0 else 0.0
+
+            # Optional smoothing (EMA)
+            alpha = 0.1
+            if self.filtered_freq is None:
+                self.filtered_freq = freq
+            else:
+                self.filtered_freq = (1 - alpha) * self.filtered_freq + alpha * freq
+
+            print(f"[DEBUG] Control loop freq: {self.filtered_freq:.1f} Hz (instant: {freq:.1f} Hz)")
+
+        self.last_step_time = now
+        # ---------------------------
+
         if self.current_path is None:
             return None
 
@@ -87,6 +109,7 @@ class BartenderController:
             )
 
         return control
+
 
     def _get_current_state(self):
         """

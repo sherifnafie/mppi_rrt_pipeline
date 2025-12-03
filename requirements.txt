@@ -1,3 +1,5 @@
 mujoco
 numpy
 pyyaml
+jax
+mujoco-mjx
