@@ -1,10 +1,16 @@
 import mujoco
 import mujoco.viewer
 import glfw
+import sys
 from controller import BartenderController
 from utils.visualizer import WaypointVisualizer
 
-model = mujoco.MjModel.from_xml_path("bartender_scene.xml")
+if len(sys.argv) is 1:
+    model_name = "bartender_scene.xml"
+else:
+    model_name = sys.argv[1]
+
+model = mujoco.MjModel.from_xml_path(model_name)
 data  = mujoco.MjData(model)
 
 controller = BartenderController(model, data)
