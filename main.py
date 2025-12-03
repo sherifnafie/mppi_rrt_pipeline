@@ -13,7 +13,7 @@ else:
 model = mujoco.MjModel.from_xml_path(model_name)
 data  = mujoco.MjData(model)
 
-controller = BartenderController(model, data)
+controller = BartenderController(model, data, model_name)
 visualizer = WaypointVisualizer(controller.goals, model)
 controller.visualizer = visualizer
 

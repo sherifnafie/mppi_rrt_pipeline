@@ -9,19 +9,21 @@ class BartenderController:
     Main controller that coordinates global and local planning.
     """
 
-    def __init__(self, model, data, goal_config_path="config/goals.yaml"):
+    def __init__(self, model, data, scene_name, goal_config_path="config/goals.yaml"):
         """
         Initialize the bartender controller.
 
         Args:
             model: MuJoCo model
             data: MuJoCo data
+            scene_name: Name of the scene (e.g., "bartender_scene.xml")
             goal_config_path: Path to goal configuration file
         """
         self.model = model
         self.data = data
+        self.scene_name = scene_name
 
-        self.goals = self._load_goals(goal_config_path)
+        self.goals = self._load_goals(goal_config_path, scene_name)
         self.global_planner = GlobalPlanner(model, data)
         self.local_planner = LocalPlanner(model, data)
 
@@ -31,15 +33,19 @@ class BartenderController:
         self.last_step_time = None # DEBUG
         self.filtered_freq = None  # DEBUG
 
-    def _load_goals(self, config_path):
-        """Load goal configurations from file."""
+    def _load_goals(self, config_path, scene_name):
+        """Load goal configurations from file for the specified scene."""
         with open(config_path, 'r') as f:
             config = yaml.safe_load(f)
-        if "goals" in config:
-            goals = config["goals"]
-        else:
+        if "goals" not in config:
             raise ValueError("Goal config missing 'goals' key")
-        print(f"[Controller] Loaded {len(goals)} goals")
+
+        if scene_name not in config["goals"]:
+            raise ValueError(f"Scene '{scene_name}' not found in goal configuration. "
+                           f"Available scenes: {list(config['goals'].keys())}")
+
+        goals = config["goals"][scene_name]
+        print(f"[Controller] Loaded {len(goals)} goals for scene '{scene_name}'")
         return goals
 
     def get_goal(self, name):
