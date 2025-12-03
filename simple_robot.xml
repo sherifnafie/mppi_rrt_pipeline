@@ -1,0 +1,56 @@
+<mujoco model="simple_robot">
+    <compiler angle="radian" eulerseq="xyz"/>
+    <option integrator="implicitfast" timestep="0.004" gravity="0.0 0.0 -9.81"/>
+
+    <worldbody>
+
+        <body name="base_platform" pos="0.0 -0.3 0.06205" gravcomp="1">
+            <joint name="base_x" type="slide" axis="1 0 0" limited="false" damping="1"/>
+            <joint name="base_y" type="slide" axis="0 1 0" limited="false" damping="1"/>
+            <joint name="base_theta" type="hinge" axis="0 0 1" limited="false" damping="0.5"/>
+            <geom name="base_box" type="box" size="0.3 0.16 0.05"
+                  rgba="0.2 0.4 0.6 1"
+                  mass="10"
+                  contype="1"
+                  conaffinity="3" />
+            <body name="arm_base" pos="0.15 0.0 0.05" gravcomp="1">
+                <joint name="joint_arm_base" axis="0 0 1" range="-3.14 3.14" />
+                <geom name="arm_base_cylinder" type="cylinder" size="0.075 0.025"
+                      rgba="0.1 0.3 0.3 1" 
+                      pos="0.0 0.0 0.0125" 
+                      mass="0.5"
+                      contype="1"
+                      conaffinity="3" />
+                <body name="arm_shoulder" pos="0.0 0.0 0.05" gravcomp="1" >
+                    <joint name="joint_arm_shoulder" axis="0 1 0" range="-1.1 1.1" />
+                    <geom name="arm_shoulder_cylinder" type="cylinder" size="0.02 0.15"
+                          rgba="0.4 0.2 0.3 1"
+                          pos="0.0 0.0 0.15"
+                          mass="0.2"
+                          contype="1"
+                          conaffinity="3" />
+                    <body name="arm_elbow" pos="0.0 0.0 0.3" euler="0.0 1.57 0.0" gravcomp="1" >
+                        <joint name="joint_arm_elbow" axis="0 1 0" range="-3.0 1.5" />
+                        <geom name="arm_elbow_cylinder" type="cylinder" size="0.02 0.15"
+                              pos="0.0 0.0 0.15"
+                              mass="0.2"
+                              contype="1"
+                              conaffinity="3"/>
+                    </body>
+                </body>
+            </body>
+        </body> 
+    </worldbody>
+
+    <actuator>
+        <!-- Base mobility actuators (velocity control) -->
+        <velocity name="base_x_vel"     joint="base_x"     kv="500" forcerange="-5000 5000" ctrlrange="-10 10"/>
+        <velocity name="base_y_vel"     joint="base_y"     kv="500" forcerange="-5000 5000" ctrlrange="-10 10"/>
+        <velocity name="base_theta_vel" joint="base_theta" kv="300" forcerange="-1000 1000" ctrlrange="-10 10"/>
+
+        <position name="arm_base_position" joint="joint_arm_base" kp="40" kv="0.1" ctrlrange="-3.14 3.14" forcerange="-150 150" />
+        <position name="arm_shoulder_position" joint="joint_arm_shoulder" kp="40" kv="0.1" ctrlrange="-1 1" forcerange="-150 150" />
+        <position name="arm_elbow_position" joint="joint_arm_elbow" kp="40" kv="0.1" ctrlrange="-3.0 1.5" forcerange="-150 150" />
+
+    </actuator>
+</mujoco>
