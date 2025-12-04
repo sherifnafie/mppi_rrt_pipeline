@@ -8,7 +8,7 @@ PathInput = Union[Sequence[dict], Sequence[np.ndarray], Callable[[float], np.nda
 
 @dataclass
 class MPPIConfig:
-    horizon: int = 128
+    horizon: int = 16
     num_samples: int = 16
     temperature: float = 1.0  # soft-min weight temperature (lambda in MPPI literature)
     noise_sigma: Union[float, Sequence[float], np.ndarray] = field(
