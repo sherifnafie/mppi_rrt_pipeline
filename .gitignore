@@ -36,3 +36,6 @@ recordings/
 
 # AIs
 *.claude
+
+# MuJoCo
+MUJOCO_LOG.TXT
