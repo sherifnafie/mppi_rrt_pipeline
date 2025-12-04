@@ -40,12 +40,16 @@ class BartenderController:
         if "goals" not in config:
             raise ValueError("Goal config missing 'goals' key")
 
-        if scene_name not in config["goals"]:
-            raise ValueError(f"Scene '{scene_name}' not found in goal configuration. "
+        # Normalize scene name: strip "scenes/" prefix if present
+        import os
+        normalized_name = os.path.basename(scene_name)
+
+        if normalized_name not in config["goals"]:
+            raise ValueError(f"Scene '{normalized_name}' not found in goal configuration. "
                            f"Available scenes: {list(config['goals'].keys())}")
 
-        goals = config["goals"][scene_name]
-        print(f"[Controller] Loaded {len(goals)} goals for scene '{scene_name}'")
+        goals = config["goals"][normalized_name]
+        print(f"[Controller] Loaded {len(goals)} goals for scene '{normalized_name}'")
         return goals
 
     def get_goal(self, name):

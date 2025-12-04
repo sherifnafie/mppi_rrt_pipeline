@@ -6,7 +6,7 @@ from controller import BartenderController
 from utils.visualizer import WaypointVisualizer
 
 if len(sys.argv) is 1:
-    model_name = "bartender_scene.xml"
+    model_name = "scenes/bartender_scene.xml"
 else:
     model_name = sys.argv[1]
 

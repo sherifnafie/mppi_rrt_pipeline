@@ -5,19 +5,20 @@ Framework for bartender robot motion planning with modular global and local plan
 ## Architecture
 
 ```
-├── assets/
-├── config/
-│   └── goals.yaml              # Configurable goal configurations (qpos)
+├── main.py                     # Entry point with MuJoCo simulation
+├── controller.py               # Coordinates global and local planners
 ├── planners/
-│   ├── global_planner.py       # Global planner (RRT*)
-│   ├── local_planner.py        # Local planner (MPPI wrapper)
-│   └── controllers/            # Control backends (e.g., MPPI)
-├── utils/
-│   └── visualizer.py           # Goal visualization (ghost robot) in MuJoCo viewer
-├── scripts/                    
-├── controller.py               # Main controller coordinating planners
-└── main.py                     # Main script
+│   ├── global_planner.py       # RRT* path planning
+│   ├── local_planner.py        # MPPI trajectory tracking
+│   └── controllers/mppi/       # MPPI implementation (core, costs, config)
+├── config/goals.yaml           # Goal configurations per scene
+├── scenes/
+│   ├── *.xml                   # MuJoCo scene and robot definitions
+│   └── assets/                 # 3D models and textures
+└── utils/visualizer.py         # Path visualization in viewer
 ```
+
+**Flow**: Global planner (RRT*) computes waypoint path → Local planner (MPPI) tracks path with collision avoidance → Controller applies control to MuJoCo simulation
 
 ## Usage
 
