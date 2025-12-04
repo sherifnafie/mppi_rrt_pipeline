@@ -1,3 +1,4 @@
+import os
 import yaml
 import numpy as np
 from planners.global_planner import GlobalPlanner
@@ -24,7 +25,24 @@ class BartenderController:
 
         self.goals = self._load_goals(goal_config_path, scene_name)
         self.global_planner = GlobalPlanner(model, data)
-        self.local_planner = LocalPlanner(model, data)
+        control_rate_env = 50
+        control_rate_hz = None
+        if control_rate_env:
+            try:
+                control_rate_hz = float(control_rate_env)
+            except ValueError:
+                print(f"[Controller] Invalid MPPI_CONTROL_RATE_HZ '{control_rate_env}', ignoring.")
+        control_decimation = 1
+        try:
+            control_decimation = int(os.environ.get("MPPI_CONTROL_DECIMATION", "1"))
+        except ValueError:
+            print("[Controller] Invalid MPPI_CONTROL_DECIMATION, defaulting to 1.")
+        self.local_planner = LocalPlanner(
+            model,
+            data,
+            control_rate_hz=control_rate_hz,
+            control_decimation=control_decimation,
+        )
 
         self.current_path = None
         self.visualizer = None

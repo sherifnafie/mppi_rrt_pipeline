@@ -317,7 +317,6 @@ class MPPIDebug:
         if self.flags.verbose:
             if all_collision_bodies:
                 print(f"[MPPI Debug] Collisions with: {', '.join(sorted(all_collision_bodies))}")
-            print(f"[MPPI Debug] Rendered {scn.ngeom} geoms ({len(indices)} rollouts)")
 
         # Invoke callback after all visualization is complete
         if on_complete:

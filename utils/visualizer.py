@@ -1,5 +1,7 @@
 import numpy as np
 import mujoco
+import time
+from collections import deque
 
 
 class WaypointVisualizer:
@@ -200,3 +202,64 @@ class WaypointVisualizer:
         except mujoco.Error:
             print(f"[Visualizer] Body '{name}' not found; path markers disabled.")
             return None
+
+
+# -------------------- Frequency helpers --------------------
+
+class FrequencyTracker:
+    """
+    Lightweight frequency estimator for simulation/control loops.
+    Call tick() each cycle; hz() returns a rolling estimate.
+    """
+    def __init__(self, window: int = 200):
+        self.timestamps = deque(maxlen=max(2, window))
+
+    def tick(self):
+        self.timestamps.append(time.perf_counter())
+
+    def hz(self) -> float:
+        if len(self.timestamps) < 2:
+            return 0.0
+        span = self.timestamps[-1] - self.timestamps[0]
+        if span <= 0:
+            return 0.0
+        return (len(self.timestamps) - 1) / span
+
+    def avg_dt(self) -> float:
+        freq = self.hz()
+        return 0.0 if freq <= 0 else 1.0 / freq
+
+
+class FrequencyOverlay:
+    """
+    Optional helper to render control/sim frequencies inside the MuJoCo viewer.
+    Usage:
+        ctrl_overlay = FrequencyOverlay(\"Control\")
+        sim_overlay = FrequencyOverlay(\"Sim\")
+        ...
+        ctrl_overlay.tick()  # when you run control
+        sim_overlay.tick()   # when you step the sim
+        ctrl_overlay.draw(viewer)  # after ticks, once per frame
+    """
+    def __init__(self, label: str = "Frequency", window: int = 200):
+        self.label = label
+        self.tracker = FrequencyTracker(window=window)
+
+    def tick(self):
+        self.tracker.tick()
+
+    def draw(self, viewer):
+        """
+        Draw the latest frequency estimate, if the viewer supports overlays.
+        Returns the current Hz estimate for convenience.
+        """
+        hz = self.tracker.hz()
+        add_overlay = getattr(viewer, "add_overlay", None)
+        if callable(add_overlay):
+            try:
+                import mujoco.viewer
+                add_overlay(mujoco.viewer.Overlay.FastText, f"{self.label} Hz", f"{hz:6.1f}")
+            except Exception:
+                # Overlay not available; silently skip.
+                pass
+        return hz
