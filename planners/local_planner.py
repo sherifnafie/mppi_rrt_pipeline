@@ -18,14 +18,20 @@ class LocalPlanner:
         self.model = model
         self.data = data
         self.path = []
-        self.path_progress = 0.0  # in waypoint index units
+        self.path_distance = 0.0  # distance along the path
+        self.path_length = 0.0
+        self.path_distances = np.zeros((0,), dtype=float)
+        self.path_index = 0
         self.dt = model.opt.timestep
         self.mppi = MPPI(model)
 
     def set_path(self, path):
         """Set or replace the active path."""
         self.path = path or []
-        self.path_progress = 0.0
+        self.path_distance = 0.0
+        self.path_distances = self._compute_path_distances(self.path)
+        self.path_length = float(self.path_distances[-1]) if self.path_distances.size else 0.0
+        self.path_index = 0
         self.mppi.reset()
 
     def compute_control(self, current_state, path):
@@ -47,12 +53,21 @@ class LocalPlanner:
             return None
 
         goal_qpos = self._goal_from_path(self.path)
-        control = self.mppi.compute_control(current_state, self.path, self.path_progress, goal_qpos)
+        control = self.mppi.compute_control(current_state, self.path, self.path_distance, goal_qpos)
 
-        # Advance along the path at the configured waypoint rate.
-        advance_rate = getattr(self.mppi, "progress_rate", 1.0)
-        path_limit = getattr(self.mppi, "path_length", len(self.path) - 1)
-        self.path_progress = min(path_limit, self.path_progress + self.dt * advance_rate)
+        if control is None:
+            return None
+
+        # Update local path metrics from the controller (may differ for callable paths).
+        if getattr(self.mppi, "path_distances", None) is not None:
+            self.path_distances = np.asarray(self.mppi.path_distances)
+            self.path_length = float(self.path_distances[-1]) if self.path_distances.size else 0.0
+
+        # Advance along the path using the fixed desired speed.
+        step_distance = self.dt * getattr(self.mppi, "desired_speed", 0.0)
+        path_limit = self.path_length
+        self.path_distance = min(path_limit, self.path_distance + step_distance)
+        self.path_index = self._distance_to_index(self.path_distance)
 
         if self._reached_goal(current_state):
             print("[LocalPlanner] Path completed")
@@ -76,6 +91,33 @@ class LocalPlanner:
         if isinstance(last, dict) and "qpos" in last:
             return np.array(last["qpos"])
         return np.array(last)
+
+    def _compute_path_distances(self, path):
+        """Compute cumulative distances for the provided path waypoints."""
+        if path is None:
+            return np.zeros((0,), dtype=float)
+        if callable(path):
+            path_array = self.mppi._prepare_path(path)
+            arr = np.asarray(path_array) if path_array is not None else np.zeros((0, self.model.nq))
+        else:
+            if not path:
+                return np.zeros((0,), dtype=float)
+            arr = np.asarray([p.get("qpos") if isinstance(p, dict) else p for p in path], dtype=float)
+        if arr.ndim == 1:
+            arr = arr[None, :]
+        if arr.size == 0:
+            return np.zeros((0,), dtype=float)
+        diffs = np.diff(arr, axis=0)
+        seg_lengths = np.linalg.norm(diffs, axis=1)
+        return np.concatenate(([0.0], np.cumsum(seg_lengths)))
+
+    def _distance_to_index(self, distance: float) -> int:
+        """Map a path distance to the nearest waypoint index for visualization."""
+        if self.path_distances.size == 0:
+            return 0
+        clipped = float(np.clip(distance, 0.0, self.path_distances[-1]))
+        idx = int(np.searchsorted(self.path_distances, clipped, side="right") - 1)
+        return int(np.clip(idx, 0, len(self.path_distances) - 1))
 
     def reset(self):
         """Reset the local planner state."""

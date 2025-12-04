@@ -21,7 +21,7 @@ def build_rollout_fn(
     Returns a JIT + vmap-ed rollout evaluator:
     - integrates controls on MJX
     - accumulates path tracking, control effort, collision, spill, and terminal costs
-    Progress inputs are in waypoint units (same convention as path_progress).
+    Path tracking is performed against distance-parameterized references.
     """
     if mjx is None:
         raise RuntimeError("MJX not available; cannot build rollout fn. Upgrade mujoco for GPU MJX support.")
@@ -32,19 +32,27 @@ def build_rollout_fn(
     terminal_weight = jnp.asarray(cfg.terminal_weight, dtype=jnp.float32)
     ee_id = ee_body_id if ee_body_id is not None else -1
 
-    def interpolate(path: jnp.ndarray, progress: jnp.ndarray) -> jnp.ndarray:
+    def interpolate_by_distance(path: jnp.ndarray, path_distances: jnp.ndarray, s: jnp.ndarray) -> jnp.ndarray:
         """
-        Helper used during rollout to get a desired configuration at a fractional
-        waypoint index. Inputs: path array (N, nq), progress in waypoint units.
-        Output: interpolated qpos clamped to the path endpoints.
+        Interpolate along the path using cumulative distance coordinates.
+        s is clamped into [0, total_length] before interpolation.
         """
-        max_idx = path.shape[0] - 1
-        progress = jnp.clip(progress, 0.0, max_idx)
-        i0 = jnp.floor(progress).astype(jnp.int32)
-        i1 = jnp.minimum(i0 + 1, max_idx)
-        alpha = progress - i0.astype(jnp.float32)
-        q0 = path[i0]
-        q1 = path[i1]
+        if path.shape[0] == 1:
+            return path[0]
+
+        total_length = path_distances[-1] if path_distances.shape[0] > 0 else jnp.array(0.0, dtype=jnp.float32)
+        s_clamped = jnp.clip(s, 0.0, total_length)
+
+        idx = jnp.searchsorted(path_distances, s_clamped, side="right") - 1
+        idx = jnp.clip(idx, 0, path.shape[0] - 2)
+
+        s0 = path_distances[idx]
+        s1 = path_distances[idx + 1]
+        denom = jnp.maximum(s1 - s0, 1e-6)
+        alpha = (s_clamped - s0) / denom
+
+        q0 = path[idx]
+        q1 = path[idx + 1]
         return (1.0 - alpha) * q0 + alpha * q1
 
     def spill_cost(xmat_row: jnp.ndarray) -> jnp.ndarray:
@@ -57,17 +65,17 @@ def build_rollout_fn(
         qpos0: jnp.ndarray,
         u_seq: jnp.ndarray,
         path: jnp.ndarray,
+        path_distances: jnp.ndarray,
         goal: jnp.ndarray,
-        progress0: jnp.ndarray,
-        progress_rate: jnp.ndarray,
+        s0: jnp.ndarray,
+        desired_speed: jnp.ndarray,
     ) -> jnp.ndarray:
         """
         Roll out one control sequence and accumulate costs.
-        progress0/progress_rate follow the waypoint-units convention.
         """
         d = mjx.make_data(mjx_model)
         d = d.replace(qpos=qpos0, qvel=jnp.zeros_like(d.qvel))
-        progress = progress0
+        s = s0
         cost = 0.0
         for _ in range(horizon):
             ctrl = u_seq[0] * active_ctrl_mask
@@ -76,7 +84,7 @@ def build_rollout_fn(
             d = mjx.step(mjx_model, d)
 
             # Path tracking + smoothness.
-            desired = interpolate(path, progress)
+            desired = interpolate_by_distance(path, path_distances, s)
             err = (d.qpos - desired) * active_qpos_mask
             cost += jnp.dot(err * state_cost_weights, err)
             cost += control_penalty * jnp.dot(ctrl, ctrl)
@@ -86,7 +94,7 @@ def build_rollout_fn(
             if ee_id >= 0:
                 cost += spill_penalty * spill_cost(d.xmat[ee_id])
 
-            progress = progress + progress_rate * dt
+            s = s + desired_speed * dt
 
         final_err = (d.qpos - goal) * active_qpos_mask
         cost += terminal_weight * jnp.dot(final_err, final_err)
@@ -95,7 +103,7 @@ def build_rollout_fn(
     return jax.jit(
         jax.vmap(
             single_rollout,
-            in_axes=(None, 0, None, None, None, None),
+            in_axes=(None, 0, None, None, None, None, None),
         )
     )
 
@@ -122,18 +130,24 @@ def build_rollout_fn_cpu(
     active_ctrl_mask_np = np.asarray(active_ctrl_mask, dtype=float)
     state_w_np = np.asarray(state_cost_weights, dtype=float)
 
-    def interpolate(path_np: np.ndarray, progress: float) -> np.ndarray:
+    def interpolate(path_np: np.ndarray, path_distances: np.ndarray, s: float) -> np.ndarray:
         """
-        CPU version of the rollout helper: given a path array (N, nq) and a
-        fractional waypoint index, return the clamped linear interpolation.
-        Keeps the interface identical to the MJX version.
+        CPU version of the distance-based interpolation used in rollout.
         """
-        max_idx = path_np.shape[0] - 1
-        progress = np.clip(progress, 0.0, max_idx)
-        i0 = int(np.floor(progress))
-        i1 = min(i0 + 1, max_idx)
-        alpha = progress - i0
-        return (1.0 - alpha) * path_np[i0] + alpha * path_np[i1]
+        if path_np.shape[0] == 1:
+            return path_np[0]
+
+        total_length = path_distances[-1] if path_distances.size > 0 else 0.0
+        s_clamped = np.clip(s, 0.0, total_length)
+
+        idx = int(np.searchsorted(path_distances, s_clamped, side="right") - 1)
+        idx = int(np.clip(idx, 0, path_np.shape[0] - 2))
+
+        s0 = path_distances[idx]
+        s1 = path_distances[idx + 1]
+        denom = max(s1 - s0, 1e-6)
+        alpha = (s_clamped - s0) / denom
+        return (1.0 - alpha) * path_np[idx] + alpha * path_np[idx + 1]
 
     def spill_cost(xmat_row: np.ndarray) -> float:
         rot = xmat_row.reshape(3, 3)
@@ -141,12 +155,12 @@ def build_rollout_fn_cpu(
         tilt = 1.0 - up_world[2]
         return max(0.0, float(tilt))
 
-    def rollout(qpos0, u_samples, path, goal, progress0, progress_rate):
+    def rollout(qpos0, u_samples, path, path_distances, goal, s0, desired_speed):
         costs = []
         data = mujoco.MjData(model)
         for u_seq in u_samples:
             qpos = np.array(qpos0, dtype=float)
-            progress = float(progress0)
+            s = float(s0)
             cost = 0.0
             for t in range(horizon):
                 ctrl = u_seq[t] * active_ctrl_mask_np
@@ -159,7 +173,7 @@ def build_rollout_fn_cpu(
                 data.qvel[:] = 0
                 mujoco.mj_forward(model, data)
 
-                desired = interpolate(path, progress)
+                desired = interpolate(path, path_distances, s)
                 err = (qpos - desired) * active_q_mask_np
                 cost += float(np.dot(err * state_w_np, err))
                 cost += control_penalty * float(np.dot(ctrl, ctrl))
@@ -169,7 +183,7 @@ def build_rollout_fn_cpu(
                 if ee_id >= 0:
                     cost += spill_penalty * spill_cost(np.array(data.xmat[ee_id]))
 
-                progress += progress_rate * dt
+                s += desired_speed * dt
 
             final_err = (qpos - goal) * active_q_mask_np
             cost += terminal_weight * float(np.dot(final_err, final_err))

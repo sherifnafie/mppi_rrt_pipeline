@@ -1,5 +1,4 @@
-import numpy as np
-import mujoco
+from planners.controllers.rrt import DummyRRTStar
 
 class GlobalPlanner:
     """
@@ -17,6 +16,7 @@ class GlobalPlanner:
         """
         self.model = model
         self.data = data
+        self.rrt = DummyRRTStar()
 
     def plan(self, start_qpos, goal_qpos):
         """
@@ -31,23 +31,7 @@ class GlobalPlanner:
         """
         print(f"[GlobalPlanner] Planning path in qpos space")
 
-        path = self._placeholder_rrt_star(start_qpos, goal_qpos)
+        path = self.rrt.plan(start_qpos, goal_qpos)
 
         print(f"[GlobalPlanner] Generated path with {len(path)} waypoints")
-        return path
-
-    def _placeholder_rrt_star(self, start_qpos, goal_qpos):
-        """
-        Placeholder for RRT* algorithm.
-        Currently returns a simple linear interpolation in configuration space.
-        """
-        num_waypoints = 5
-        path = []
-        for i in range(num_waypoints):
-            alpha = i / (num_waypoints - 1)
-            qpos = (1 - alpha) * start_qpos + alpha * goal_qpos
-            path.append({
-                "qpos": qpos,
-            })
-
         return path

@@ -39,3 +39,6 @@ recordings/
 
 # MuJoCo
 MUJOCO_LOG.TXT
+
+# Development
+playground/

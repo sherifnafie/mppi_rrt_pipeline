@@ -6,9 +6,27 @@ try:
     from mujoco import mjx  # type: ignore
 except Exception:  # pragma: no cover - only triggers on old mujoco builds
     mjx = None
-from typing import Optional
+from typing import Optional, Sequence, Union
 from .config import MPPIConfig, PathInput
 from .costs import build_rollout_fn, build_rollout_fn_cpu
+from .debug import DebugFlags, create_debug
+
+
+# ============== MPPI DEBUG CONFIGURATION ==============
+# Edit these settings to control debug output and visualization.
+# Set DEBUG_ENABLED = False to disable all debugging.
+
+DEBUG_ENABLED = True
+DEBUG_PRINT_EVERY = 10  # Print stats every N steps
+
+DEBUG_FLAGS = DebugFlags(
+    frequency=True,      # Print control loop Hz
+    costs=True,          # Print cost stats (min/max/mean)
+    controls=False,      # Print base_u vs final_u comparison
+    rollouts=True,       # Enable in-sim trajectory visualization
+    verbose=True,        # Extra debug output (collision info, etc.)
+)
+# ======================================================
 
 
 class MPPI:
@@ -19,10 +37,17 @@ class MPPI:
     and returns the first control of the soft-min weighted best sequence.
     Cost terms live in mppi/costs.py to keep structure clear.
     - Path inputs: list of waypoints (dict with 'qpos' or raw arrays) or callable s in [0,1]->qpos
-    - Path progress is in waypoint units (0=start, len-1=end)
+    - Path tracking is parameterized by distance along the path (s in path-units).
+
+    Debug configuration: Edit DEBUG_ENABLED and DEBUG_FLAGS at top of this file.
     """
 
-    def __init__(self, model: mujoco.MjModel, config: Optional[MPPIConfig] = None, seed: int = 0):
+    def __init__(
+        self,
+        model: mujoco.MjModel,
+        config: Optional[MPPIConfig] = None,
+        seed: int = 0,
+    ):
         self.model = model
         self.cfg = config or MPPIConfig()
         self.dt = float(model.opt.timestep)
@@ -30,20 +55,30 @@ class MPPI:
         self.nu = model.nu
         self.rng = jax.random.PRNGKey(seed)
 
+        # Setup debug (configured at top of this file)
+        if DEBUG_ENABLED:
+            self.debug = create_debug(enabled=True, model=model, print_every=DEBUG_PRINT_EVERY)
+            self.debug.flags = DEBUG_FLAGS
+        else:
+            self.debug = None
+
         if self.cfg.active_dofs is None:
             active_dofs = np.arange(self.nq, dtype=int)
         else:
             active_dofs = np.array(self.cfg.active_dofs, dtype=int)
         # Masks let us freeze parts of the robot (e.g., base-only experiments).
+        self.active_dofs = active_dofs
         self.active_qpos_mask = jnp.array(self._mask_from_indices(active_dofs, self.nq), dtype=jnp.float32)
         self.active_ctrl_mask = jnp.array(self._mask_from_indices(active_dofs, self.nu), dtype=jnp.float32)
+        self.noise_sigma = self._prepare_noise_sigma(self.cfg.noise_sigma, active_dofs)
 
         self.ee_body_id = self._lookup_body_id(self.cfg.ee_body_name)
 
         self.state_cost_weights = jnp.ones((self.nq,), dtype=jnp.float32).at[:3].set(0.5)
 
-        self.progress_rate = self.cfg.waypoints_per_second
-        self.path_length = 0.0
+        self.desired_speed = float(self.cfg.desired_speed)
+        self.path_length = 0.0  # total distance along the current path
+        self.path_distances: Optional[jnp.ndarray] = None
 
         # Prefer MJX (GPU-capable); fall back to a slower CPU rollout if missing.
         self._use_mjx = (mjx is not None) and hasattr(mjx, "make_model") and hasattr(mjx, "step")
@@ -74,32 +109,31 @@ class MPPI:
                 self.ee_body_id,
             )
 
-    def compute_control(self, current_state, path: PathInput, path_progress: float, goal_qpos: Optional[np.ndarray] = None):
+    def compute_control(self, current_state, path: PathInput, path_distance: float, goal_qpos: Optional[np.ndarray] = None):
         """
-        Control update flow (path_progress measured in waypoint units):
+        Control update flow (path_distance measured in distance units along the path):
         1) convert path into a dense array (discrete or sampled continuous)
-        2) pick progress rate (waypoints/sec)
-        3) generate nominal + noisy sequences
-        4) roll out and soft-min the first control
+        2) generate nominal + noisy sequences around the distance-parameterized reference
+        3) roll out and soft-min the first control
         """
         # Convert path to array (supports discrete waypoints or callable continuous paths).
         path_array = self._prepare_path(path)
         if path_array is None or path_array.shape[0] == 0:
             return None
 
-        self.path_length = float(max(0, path_array.shape[0] - 1))
+        path_distances = self._cumulative_distances(path_array)
+        self.path_distances = path_distances
+        self.path_length = float(path_distances[-1]) if path_distances.size > 0 else 0.0
 
         qpos0 = np.asarray(current_state["qpos"], dtype=float)
         goal = self._select_goal(goal_qpos, path_array)
-        
-        # Pick a waypoint advance rate based on goal distance (caps provided in config).
-        self.progress_rate = self._speed_profile(qpos0, goal)
 
         # Nominal sequence aims along the path; samples add zero-mean noise around it.
-        base_seq = self._nominal_sequence(qpos0, path_array, path_progress)
+        base_seq = self._nominal_sequence(qpos0, path_array, path_distances, path_distance)
 
         self.rng, sub = jax.random.split(self.rng)
-        noise = jax.random.normal(sub, (self.cfg.num_samples, self.cfg.horizon, self.nu)) * self.cfg.noise_sigma
+        noise = jax.random.normal(sub, (self.cfg.num_samples, self.cfg.horizon, self.nu))
+        noise = noise * self.noise_sigma
         noise = noise * self.active_ctrl_mask
         u_samples = base_seq[None, :, :] + noise
 
@@ -109,9 +143,10 @@ class MPPI:
                 jnp.asarray(qpos0, dtype=jnp.float32),
                 u_samples,
                 path_array,
+                path_distances,
                 jnp.asarray(goal, dtype=jnp.float32),
-                jnp.asarray(path_progress, dtype=jnp.float32),
-                jnp.asarray(self.progress_rate, dtype=jnp.float32),
+                jnp.asarray(path_distance, dtype=jnp.float32),
+                jnp.asarray(self.desired_speed, dtype=jnp.float32),
             )
             costs_np = np.asarray(costs)
             u_samples_np = np.asarray(u_samples)
@@ -120,9 +155,10 @@ class MPPI:
                 np.asarray(qpos0, dtype=float),
                 np.asarray(u_samples),
                 np.asarray(path_array),
+                np.asarray(path_distances),
                 np.asarray(goal, dtype=float),
-                float(path_progress),
-                float(self.progress_rate),
+                float(path_distance),
+                float(self.desired_speed),
             )
             u_samples_np = np.asarray(u_samples)
 
@@ -131,11 +167,28 @@ class MPPI:
         weights = weights / (np.sum(weights) + 1e-8)
         u_seq = np.tensordot(weights, u_samples_np, axes=1)
         u0 = u_seq[0] * np.asarray(self.active_ctrl_mask)
+
+        # Record debug data if debug instance is attached
+        if self.debug is not None:
+            self.debug.record_step(
+                qpos=qpos0,
+                base_seq=np.asarray(base_seq),
+                u_samples=u_samples_np,
+                costs=costs_np,
+                weights=weights,
+                final_u_seq=u_seq,
+                u0=u0,
+                path_distance=path_distance,
+                desired_speed=self.desired_speed,
+                goal=goal,
+            )
+
         return np.asarray(u0)
 
     def reset(self):
         self.path_length = 0.0
-        self.progress_rate = self.cfg.waypoints_per_second
+        self.path_distances = None
+        self.desired_speed = float(self.cfg.desired_speed)
 
     # ---------- helpers ----------
     def _mask_from_indices(self, indices: np.ndarray, length: int) -> np.ndarray:
@@ -143,6 +196,33 @@ class MPPI:
         safe = indices[(indices >= 0) & (indices < length)]
         mask[safe] = 1.0
         return mask
+
+    def _prepare_noise_sigma(
+        self,
+        noise_sigma: Union[float, Sequence[float], np.ndarray],
+        active_dofs: np.ndarray,
+    ) -> jnp.ndarray:
+        """
+        Broadcast/validate noise_sigma to shape (nu,), supporting scalars,
+        full-length vectors, or vectors that match the active DOF count.
+        """
+        sigma = np.asarray(noise_sigma, dtype=float)
+        if sigma.ndim == 0:
+            sigma = np.full((self.nu,), float(sigma))
+        elif sigma.shape == (self.nu,):
+            sigma = sigma.copy()
+        elif sigma.shape == (active_dofs.size,):
+            full = np.zeros((self.nu,), dtype=float)
+            full[active_dofs] = sigma
+            sigma = full
+        else:
+            raise ValueError(
+                f"noise_sigma must be a scalar or have length {self.nu} "
+                f"(all controls) or {active_dofs.size} (active_dofs); got shape {sigma.shape}"
+            )
+        sigma = np.maximum(sigma, 0.0)
+        sigma = sigma * np.asarray(self.active_ctrl_mask, dtype=float)
+        return jnp.asarray(sigma, dtype=jnp.float32)
 
     def _lookup_body_id(self, body_name: Optional[str]) -> Optional[int]:
         if not body_name:
@@ -170,6 +250,8 @@ class MPPI:
                 [p["qpos"] if isinstance(p, dict) else p for p in path],
                 dtype=float,
             )
+        if arr.size == 0:
+            return None
         if arr.ndim == 1:
             arr = arr[None, :]
         return jnp.asarray(arr, dtype=jnp.float32)
@@ -180,40 +262,64 @@ class MPPI:
             return np.asarray(goal_qpos, dtype=float)
         return np.asarray(path_array[-1], dtype=float)
 
-    def _speed_profile(self, current_qpos: np.ndarray, goal_qpos: np.ndarray) -> float:
-        """Pick an advance rate (waypoints/sec) from goal distance, clipped by config bounds."""
-        diff = (goal_qpos - current_qpos) * np.asarray(self.active_qpos_mask)
-        dist = float(np.linalg.norm(diff))
-        desired_rate = dist / max(self.cfg.speed_time_horizon, self.dt)
-        return float(np.clip(desired_rate, self.cfg.min_progress_rate, self.cfg.max_progress_rate))
-
-    def _nominal_sequence(self, qpos0: np.ndarray, path_array: jnp.ndarray, path_progress: float) -> jnp.ndarray:
+    def _nominal_sequence(
+        self,
+        qpos0: np.ndarray,
+        path_array: jnp.ndarray,
+        path_distances: jnp.ndarray,
+        path_distance: float,
+    ) -> jnp.ndarray:
         """
-        Constant-velocity guess that would land on a lookahead waypoint
-        (path_progress + horizon*dt*progress_rate, with progress_rate from _speed_profile).
-        The same velocity is repeated for the whole horizon; noise is sampled around this baseline.
+        Nominal controls follow the distance-parameterized reference using finite differences.
+        q_ref_t = interpolate(s_t) with s_t = path_distance + desired_speed * t * dt.
+        u_nom_t = (q_ref_{t+1} - q_ref_t) / dt.
         """
-        target_progress = path_progress + self.cfg.horizon * self.dt * self.progress_rate
-        desired = self._interp_path_np(path_array, target_progress)
-        if desired is None:
-            desired = qpos0
-        vel = (desired - qpos0) / max(self.cfg.horizon * self.dt, 1e-6)
-        seq = np.tile(vel, (self.cfg.horizon, 1))
+        s_values = path_distance + self.desired_speed * self.dt * np.arange(self.cfg.horizon + 1)
+        refs = []
+        for s in s_values:
+            q_ref = self._interp_path_by_distance_np(path_array, path_distances, s)
+            if q_ref is None:
+                q_ref = qpos0
+            refs.append(q_ref)
+        refs_arr = np.asarray(refs, dtype=float)
+        diffs = np.diff(refs_arr, axis=0)
+        seq = diffs / max(self.dt, 1e-6)
         seq = seq * np.asarray(self.active_ctrl_mask)
         return jnp.asarray(seq, dtype=jnp.float32)
 
-    def _interp_path_np(self, path_array: jnp.ndarray, progress: float) -> Optional[np.ndarray]:
-        """
-        Linear interpolation of path at fractional progress (waypoint index units).
-        Clamps outside [0, len-1] to the endpoints.
-        """
+    def _interp_path_by_distance_np(
+        self,
+        path_array: jnp.ndarray,
+        path_distances: jnp.ndarray,
+        s: float,
+    ) -> Optional[np.ndarray]:
+        """Linear interpolation of path at distance s along the path."""
         if path_array.shape[0] == 0:
             return None
-        max_idx = path_array.shape[0] - 1
-        progress = float(np.clip(progress, 0.0, max_idx))
-        i0 = int(np.floor(progress))
-        i1 = min(int(np.ceil(progress)), max_idx)
-        alpha = progress - i0
-        q0 = np.asarray(path_array[i0])
-        q1 = np.asarray(path_array[i1])
+        if path_array.shape[0] == 1:
+            return np.asarray(path_array[0])
+
+        distances = np.asarray(path_distances, dtype=float)
+        total_length = distances[-1] if distances.size > 0 else 0.0
+        s_clamped = float(np.clip(s, 0.0, total_length))
+        idx = int(np.searchsorted(distances, s_clamped, side="right") - 1)
+        idx = int(np.clip(idx, 0, path_array.shape[0] - 2))
+        s0, s1 = distances[idx], distances[idx + 1]
+        denom = max(s1 - s0, 1e-6)
+        alpha = (s_clamped - s0) / denom
+        q0 = np.asarray(path_array[idx])
+        q1 = np.asarray(path_array[idx + 1])
         return (1.0 - alpha) * q0 + alpha * q1
+
+    def _cumulative_distances(self, path_array: jnp.ndarray) -> jnp.ndarray:
+        """
+        Precompute cumulative arc-length along the path in configuration space.
+        Returns s_nodes where s_nodes[i] is distance from start to waypoint i.
+        """
+        path_np = np.asarray(path_array, dtype=float)
+        if path_np.shape[0] == 0:
+            return jnp.zeros((0,), dtype=jnp.float32)
+        diffs = np.diff(path_np, axis=0)
+        seg_lengths = np.linalg.norm(diffs, axis=1)
+        s_nodes = np.concatenate(([0.0], np.cumsum(seg_lengths)))
+        return jnp.asarray(s_nodes, dtype=jnp.float32)

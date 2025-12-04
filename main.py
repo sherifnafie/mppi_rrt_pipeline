@@ -5,7 +5,7 @@ import sys
 from controller import BartenderController
 from utils.visualizer import WaypointVisualizer
 
-if len(sys.argv) is 1:
+if len(sys.argv) == 1:
     model_name = "scenes/bartender_scene.xml"
 else:
     model_name = sys.argv[1]
@@ -29,8 +29,16 @@ with mujoco.viewer.launch_passive(model, data, key_callback=handle_key) as viewe
     visualizer.attach(viewer)
     controller.plan_to_goal("serving_position")
 
+    # Get MPPI debug instance (if enabled in planners/controllers/mppi/core.py)
+    mppi_debug = getattr(controller.local_planner.mppi, 'debug', None)
+
     while viewer.is_running():
         control = controller.execute_step()
         mujoco.mj_step(model, data)
+
+        # Render MPPI debug visualizations with callback to refresh waypoint overlay
+        if mppi_debug is not None:
+            mppi_debug.visualize(data, viewer, on_complete=visualizer.refresh_overlay)
+
         viewer.sync()
         step_count += 1
