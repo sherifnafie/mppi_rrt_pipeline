@@ -1,9 +1,9 @@
 import numpy as np
 from dataclasses import dataclass, field
-from typing import Callable, Optional, Sequence, Union
+from typing import Optional, Sequence, Union
 
 
-PathInput = Union[Sequence[dict], Sequence[np.ndarray], Callable[[float], np.ndarray]]
+PathInput = Sequence[Union[dict, np.ndarray, Sequence[float]]]
 
 # Number of base DOFs (x, y, yaw)
 BASE_DOFS = 3
@@ -36,7 +36,6 @@ class MPPIConfig:
     spill_penalty: float = 200.0
     terminal_weight: float = 80.0
     desired_speed: float = 1.2  # meters per second along the path
-    continuous_samples: int = 96  # discretization for callable/continuous paths
     active_dofs: Optional[Sequence[int]] = None  # if set, only these qpos (and matching actuators) are used
     ee_body_name: Optional[str] = None  # used for spill/tilt cost; can be None to disable
 

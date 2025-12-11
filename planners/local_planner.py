@@ -67,7 +67,7 @@ class LocalPlanner:
         if control is None:
             return None
 
-        # Update local path metrics from the controller (may differ for callable paths).
+        # Update local path metrics from the controller.
         if getattr(self.mppi, "path_distances", None) is not None:
             self.path_distances = np.asarray(self.mppi.path_distances)
             self.path_length = float(self.path_distances[-1]) if self.path_distances.size else 0.0
@@ -90,15 +90,13 @@ class LocalPlanner:
 
     def _goal_from_path(self, path):
         """Extract the base goal (x, y, yaw) from the path's last waypoint."""
-        if callable(path) or not path:
+        if not path:
             return None
         last = path[-1]
         if isinstance(last, dict):
             if "base" in last:
                 return np.array(last["base"])
-            elif "qpos" in last:
-                # Extract base from full qpos for backwards compatibility
-                return np.array(last["qpos"][:BASE_DOFS])
+            raise ValueError("Path dict must have 'base' key")
         # Raw array - extract base
         arr = np.array(last)
         if arr.size > BASE_DOFS:
@@ -107,28 +105,21 @@ class LocalPlanner:
 
     def _compute_path_distances(self, path):
         """Compute cumulative distances for the provided base-only path waypoints."""
-        if path is None:
+        if not path:
             return np.zeros((0,), dtype=float)
-        if callable(path):
-            path_array = self.mppi._prepare_path(path)
-            arr = np.asarray(path_array) if path_array is not None else np.zeros((0, BASE_DOFS))
-        else:
-            if not path:
-                return np.zeros((0,), dtype=float)
-            # Extract base from each waypoint
-            points = []
-            for p in path:
-                if isinstance(p, dict):
-                    if "base" in p:
-                        points.append(np.asarray(p["base"], dtype=float))
-                    elif "qpos" in p:
-                        points.append(np.asarray(p["qpos"][:BASE_DOFS], dtype=float))
-                else:
-                    waypoint = np.asarray(p, dtype=float)
-                    if waypoint.size > BASE_DOFS:
-                        waypoint = waypoint[:BASE_DOFS]
-                    points.append(waypoint)
-            arr = np.asarray(points, dtype=float)
+        # Extract base from each waypoint
+        points = []
+        for p in path:
+            if isinstance(p, dict):
+                if "base" not in p:
+                    raise ValueError("Path dict must have 'base' key")
+                points.append(np.asarray(p["base"], dtype=float))
+            else:
+                waypoint = np.asarray(p, dtype=float)
+                if waypoint.size > BASE_DOFS:
+                    waypoint = waypoint[:BASE_DOFS]
+                points.append(waypoint)
+        arr = np.asarray(points, dtype=float)
         if arr.ndim == 1:
             arr = arr[None, :]
         if arr.size == 0:
@@ -147,17 +138,16 @@ class LocalPlanner:
         Returns:
             tuple (index, path_distance) of the nearest waypoint
         """
-        if not self.path or callable(self.path):
+        if not self.path:
             return 0, 0.0
 
         # Build array of waypoint XY positions
         waypoint_xys = []
         for p in self.path:
             if isinstance(p, dict):
-                if "base" in p:
-                    waypoint_xys.append(np.asarray(p["base"][:2], dtype=float))
-                elif "qpos" in p:
-                    waypoint_xys.append(np.asarray(p["qpos"][:2], dtype=float))
+                if "base" not in p:
+                    raise ValueError("Path dict must have 'base' key")
+                waypoint_xys.append(np.asarray(p["base"][:2], dtype=float))
             else:
                 waypoint_xys.append(np.asarray(p[:2], dtype=float))
 

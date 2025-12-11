@@ -33,10 +33,10 @@ class MPPI:
     """
     MJX-backed Model Predictive Path Integral controller.
 
-    Accepts discrete or continuous paths, rolls out many noisy control sequences,
+    Accepts discrete paths, rolls out many noisy control sequences,
     and returns the first control of the soft-min weighted best sequence.
     Cost terms live in mppi/costs.py to keep structure clear.
-    - Path inputs: list of waypoints (dict with 'qpos' or raw arrays) or callable s in [0,1]->qpos
+    - Path inputs: list of waypoints (dict with 'qpos' or raw arrays)
     - Path tracking is parameterized by distance along the path (s in path-units).
 
     Debug configuration: Edit DEBUG_ENABLED and DEBUG_FLAGS at top of this file.
@@ -138,14 +138,14 @@ class MPPI:
     def compute_control(self, current_state, path: PathInput, path_distance: float, goal_qpos: Optional[np.ndarray] = None):
         """
         Control update flow (path_distance measured in distance units along the path):
-        1) convert path into a dense base-only array (discrete or sampled continuous)
+        1) convert path into a dense base-only array from discrete waypoints
         2) generate nominal + noisy sequences around the distance-parameterized reference
         3) roll out and soft-min the first control
 
         The path is expected to be in base space only (x, y, yaw).
         Arm pose is controlled via a separate cost term towards the tucked pose.
         """
-        # Convert path to base-only array (supports discrete waypoints or callable continuous paths).
+        # Convert path to base-only array from discrete waypoints.
         base_path_array = self._prepare_path(path)
         if base_path_array is None or base_path_array.shape[0] == 0:
             return None
@@ -268,39 +268,24 @@ class MPPI:
 
     def _prepare_path(self, path: PathInput) -> Optional[jnp.ndarray]:
         """
-        Convert input path to a dense base-only array; samples callables uniformly in [0,1].
-        Discrete paths accept dicts with 'base' key (preferred) or 'qpos' (extracts first 3).
-        Returned array has shape (N, BASE_DOFS) for base-only path.
+        Convert a discrete waypoint path to a dense base-only array.
+        Paths accept dicts with 'base' key or raw arrays/sequences.
+        Returned array has shape (N, BASE_DOFS) for base-only path, or None if empty.
         """
         if path is None:
             return None
-        if callable(path):
-            samples = []
-            for i in range(self.cfg.continuous_samples):
-                s = i / max(1, self.cfg.continuous_samples - 1)
-                waypoint = np.asarray(path(s), dtype=float)
-                # Extract base (first 3 DOFs) if full qpos is returned
+        points = []
+        for p in path:
+            if isinstance(p, dict):
+                if "base" not in p:
+                    raise ValueError("Path dict must have 'base' key")
+                points.append(np.asarray(p["base"], dtype=float))
+            else:
+                waypoint = np.asarray(p, dtype=float)
                 if waypoint.size > BASE_DOFS:
                     waypoint = waypoint[:BASE_DOFS]
-                samples.append(waypoint)
-            arr = np.stack(samples, axis=0)
-        else:
-            points = []
-            for p in path:
-                if isinstance(p, dict):
-                    if "base" in p:
-                        points.append(np.asarray(p["base"], dtype=float))
-                    elif "qpos" in p:
-                        # Extract base from full qpos for backwards compatibility
-                        points.append(np.asarray(p["qpos"][:BASE_DOFS], dtype=float))
-                    else:
-                        raise ValueError("Path dict must have 'base' or 'qpos' key")
-                else:
-                    waypoint = np.asarray(p, dtype=float)
-                    if waypoint.size > BASE_DOFS:
-                        waypoint = waypoint[:BASE_DOFS]
-                    points.append(waypoint)
-            arr = np.asarray(points, dtype=float)
+                points.append(waypoint)
+        arr = np.asarray(points, dtype=float)
         if arr.size == 0:
             return None
         if arr.ndim == 1:
