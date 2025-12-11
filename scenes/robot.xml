@@ -65,7 +65,7 @@
 
   <custom>
     <!-- Default tucked arm pose used by planners/controllers (torso through fingers). -->
-    <numeric name="tucked_arm_pose" size="9" data="0.0 0.4 -1.6 -1.0 1.4 0.0 0.0 0.02 0.02"/>
+    <numeric name="tucked_arm_pose" size="9" data="0 0 0 0 0 0 0 0 0"/>
   </custom>
 
   <default>
