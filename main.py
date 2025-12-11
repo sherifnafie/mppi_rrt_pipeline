@@ -3,7 +3,7 @@ import mujoco.viewer
 import glfw
 import sys
 from controller import BartenderController
-from utils.visualizer import WaypointVisualizer
+from utils.visualizer import WaypointVisualizer, RealTimeRateOverlay
 
 if len(sys.argv) == 1:
     model_name = "scenes/bartender_scene.xml"
@@ -16,6 +16,7 @@ data  = mujoco.MjData(model)
 controller = BartenderController(model, data, model_name)
 visualizer = WaypointVisualizer(controller.goals, model)
 controller.visualizer = visualizer
+sim_speed_overlay = RealTimeRateOverlay(label="Sim Hz")
 
 step_count = 0
 def handle_key(key):
@@ -35,10 +36,12 @@ with mujoco.viewer.launch_passive(model, data, key_callback=handle_key) as viewe
     while viewer.is_running():
         control = controller.execute_step()
         mujoco.mj_step(model, data)
+        sim_speed_overlay.tick(data.time)
 
         # Render MPPI debug visualizations with callback to refresh waypoint overlay
         if mppi_debug is not None:
             mppi_debug.visualize(data, viewer, on_complete=visualizer.refresh_overlay)
 
+        sim_speed_overlay.draw(viewer)  # Show sim speed vs wall-time
         viewer.sync()
         step_count += 1

@@ -1,5 +1,6 @@
 import numpy as np
 import mujoco
+import mujoco.viewer as mjviewer
 import time
 from collections import deque
 
@@ -290,12 +291,124 @@ class FrequencyOverlay:
         Returns the current Hz estimate for convenience.
         """
         hz = self.tracker.hz()
-        add_overlay = getattr(viewer, "add_overlay", None)
-        if callable(add_overlay):
-            try:
-                import mujoco.viewer
-                add_overlay(mujoco.viewer.Overlay.FastText, f"{self.label} Hz", f"{hz:6.1f}")
-            except Exception:
-                # Overlay not available; silently skip.
-                pass
+        # Prefer new set_texts API; fall back to add_overlay if available.
+        if not _push_text_overlay(
+            viewer,
+            key=f"freq_{self.label}",
+            font=mujoco.mjtFontScale.mjFONTSCALE_100,
+            gridpos=mujoco.mjtGridPos.mjGRID_TOPLEFT,
+            text1=f"{self.label}",
+            text2=f"{hz:6.1f} Hz",
+        ):
+            add_overlay = getattr(viewer, "add_overlay", None)
+            overlay_enum = getattr(mjviewer, "Overlay", None)
+            if callable(add_overlay) and overlay_enum is not None:
+                try:
+                    add_overlay(overlay_enum.FastText, f"{self.label} Hz", f"{hz:6.1f}")
+                except Exception:
+                    # Overlay not available; silently skip.
+                    pass
         return hz
+
+
+class RealTimeRateOverlay:
+    """
+    Overlay that shows how fast simulation time advances relative to wall time.
+    A value of 1.0 means real-time; 0.02 means ~50x slower than real-time.
+    """
+    def __init__(self, label: str = "Sim Hz", smoothing: float = 0.1):
+        self.label = label
+        self.alpha = float(np.clip(smoothing, 0.0, 1.0))
+        self._last_wall_time = None
+        self._last_sim_time = None
+        self._rate = 0.0
+
+    def tick(self, sim_time: float) -> float:
+        """
+        Update the rolling real-time factor using the latest simulation time.
+        Call once per simulation step (after mj_step).
+        """
+        now = time.perf_counter()
+        if self._last_wall_time is None or self._last_sim_time is None:
+            self._last_wall_time = now
+            self._last_sim_time = sim_time
+            return self._rate
+
+        wall_dt = now - self._last_wall_time
+        sim_dt = sim_time - self._last_sim_time
+        self._last_wall_time = now
+        self._last_sim_time = sim_time
+
+        if wall_dt <= 0:
+            return self._rate
+
+        instantaneous = sim_dt / wall_dt
+        if self._rate == 0.0:
+            self._rate = instantaneous
+        else:
+            self._rate = (1 - self.alpha) * self._rate + self.alpha * instantaneous
+        return self._rate
+
+    def draw(self, viewer):
+        """
+        Draw the current sim/real-time ratio into the viewer overlay.
+        Returns the current rate for convenience.
+        """
+        rate = self._rate
+        # Center-top placement via set_texts; fall back to add_overlay when available.
+        label_text = f"{self.label} (sim/real): {rate:6.3f}"
+        if not _push_text_overlay(
+            viewer,
+            key="sim_rate",
+            font=mujoco.mjtFontScale.mjFONTSCALE_150,
+            gridpos=mujoco.mjtGridPos.mjGRID_TOP,
+            text1=label_text,
+            text2="",
+        ):
+            add_overlay = getattr(viewer, "add_overlay", None)
+            overlay_enum = getattr(mjviewer, "Overlay", None)
+            if callable(add_overlay) and overlay_enum is not None:
+                try:
+                    add_overlay(
+                        overlay_enum.FastText,
+                        label_text,
+                        "",
+                    )
+                except Exception:
+                    pass
+        return rate
+
+
+def _push_text_overlay(viewer, key, font, gridpos, text1, text2) -> bool:
+    """
+    Helper that writes text overlays using the newer set_texts API.
+    Maintains a small dict on the viewer so multiple overlays can coexist.
+    Returns True if set_texts succeeded, False otherwise.
+    """
+    set_texts = getattr(viewer, "set_texts", None)
+    if not callable(set_texts):
+        return False
+
+    try:
+        overlays = getattr(viewer, "_custom_text_overlays")
+    except Exception:
+        overlays = {}
+    if not isinstance(overlays, dict):
+        overlays = {}
+    overlays[key] = (
+        font,
+        gridpos,
+        text1 or "",
+        text2 or "",
+    )
+    try:
+        setattr(viewer, "_custom_text_overlays", overlays)
+    except Exception:
+        # If we can't stash the dict, still attempt to set texts once.
+        pass
+
+    try:
+        set_texts(list(overlays.values()))
+        return True
+    except Exception:
+        return False
