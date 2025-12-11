@@ -74,8 +74,14 @@ class MPPI:
 
         self.ee_body_id = self._lookup_body_id(self.cfg.ee_body_name)
 
-        # Base tracking weights (only for first BASE_DOFS)
-        self.base_cost_weights = jnp.ones((BASE_DOFS,), dtype=jnp.float32) * 0.5
+        # Base tracking weights (for comparing base against reference trajectory)
+        base_weight = np.asarray(self.cfg.base_tracking_weight, dtype=float)
+        if base_weight.ndim == 0:  # scalar
+            base_weight = np.full((BASE_DOFS,), float(base_weight))
+        elif base_weight.size != BASE_DOFS:
+            print(f"[MPPI] Warning: base_tracking_weight size {base_weight.size} != BASE_DOFS {BASE_DOFS}, broadcasting")
+            base_weight = np.full((BASE_DOFS,), float(base_weight.flat[0]))
+        self.base_cost_weights = jnp.asarray(base_weight, dtype=jnp.float32)
 
         # Tucked arm pose for arm DOFs (nq - BASE_DOFS)
         num_arm_dofs = self.nq - BASE_DOFS
