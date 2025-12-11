@@ -49,8 +49,7 @@ class MPPIConfig:
     )
 
     # Arm pose cost: incentivize keeping arm in a tucked/default pose during navigation
+    # If None, MPPI will try to read a tucked pose from the model's custom numeric (tucked_arm_pose).
     # This is the desired arm joint positions (for DOFs >= BASE_DOFS)
-    tucked_arm_pose: Optional[Sequence[float]] = field(
-        default_factory=lambda: np.array([0.0, 0.0, 0.0])  # default tucked pose for first arm joints; padded as needed
-    )
+    tucked_arm_pose: Optional[Sequence[float]] = None
     arm_pose_weight: float = 0.05  # weight for arm pose cost (keep tucked without fighting base tracking)

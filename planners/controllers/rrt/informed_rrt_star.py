@@ -78,6 +78,7 @@ class InformedRRTStar:
             self._base_xy_bounds[0].copy(),
             self._base_xy_bounds[1].copy(),
         )
+        self.tucked_arm_pose = self._load_tucked_pose_from_model()
 
     def plan(
         self,
@@ -303,10 +304,20 @@ class InformedRRTStar:
 
     def _set_qpos_template(self, start_qpos: Optional[np.ndarray]) -> None:
         self._qpos_template[:] = 0.0
+        base_len = min(self.base_dofs, self.model.nq)
+
+        # Prefer tucked arm pose from model; fall back to provided start_qpos.
+        if self.tucked_arm_pose is not None and self.tucked_arm_pose.size > 0:
+            n_arm = min(self.tucked_arm_pose.size, self.model.nq - base_len)
+            self._qpos_template[base_len : base_len + n_arm] = self.tucked_arm_pose[:n_arm]
+
         if start_qpos is not None:
             start_qpos = np.asarray(start_qpos, dtype=float).flatten()
             n = min(start_qpos.size, self.model.nq)
-            self._qpos_template[:n] = start_qpos[:n]
+            # Base comes from current state; arm slots keep tucked defaults unless no tucked pose.
+            self._qpos_template[: min(base_len, n)] = start_qpos[: min(base_len, n)]
+            if self.tucked_arm_pose is None or self.tucked_arm_pose.size == 0:
+                self._qpos_template[base_len:n] = start_qpos[base_len:n]
 
     def _collision_free(self, a: np.ndarray, b: np.ndarray) -> bool:
         delta = b - a
@@ -431,3 +442,19 @@ class InformedRRTStar:
             children = np.nonzero(parent == current)[0].tolist()
             stack.extend(children)
         return robot_ids
+
+    def _load_tucked_pose_from_model(self) -> Optional[np.ndarray]:
+        """Read tucked arm pose from a named numeric in the MJCF (if present)."""
+        try:
+            idx = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_NUMERIC, "tucked_arm_pose")
+        except Exception:
+            return None
+        if idx < 0 or not hasattr(self.model, "numeric_adr"):
+            return None
+        try:
+            adr = int(self.model.numeric_adr[idx])
+            size = int(self.model.numeric_size[idx])
+            data = np.array(self.model.numeric_data[adr : adr + size], dtype=float)
+            return data
+        except Exception:
+            return None
