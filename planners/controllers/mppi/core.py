@@ -55,6 +55,11 @@ class MPPI:
         self.nu = model.nu
         self.rng = jax.random.PRNGKey(seed)
 
+        # Override tucked pose from model custom numeric if provided.
+        tucked_from_model = self._load_tucked_pose_from_model()
+        if tucked_from_model is not None and tucked_from_model.size > 0:
+            self.cfg.tucked_arm_pose = tucked_from_model
+
         # Setup debug (configured at top of this file)
         if DEBUG_ENABLED:
             self.debug = create_debug(enabled=True, model=model, print_every=DEBUG_PRINT_EVERY)
@@ -134,6 +139,22 @@ class MPPI:
                 self.arm_pose_weight,
                 self.ee_body_id,
             )
+
+    def _load_tucked_pose_from_model(self) -> Optional[np.ndarray]:
+        """Read tucked arm pose from a named numeric in the MJCF (if present)."""
+        try:
+            idx = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_NUMERIC, "tucked_arm_pose")
+        except Exception:
+            return None
+        if idx < 0 or not hasattr(self.model, "numeric_adr"):
+            return None
+        try:
+            adr = int(self.model.numeric_adr[idx])
+            size = int(self.model.numeric_size[idx])
+            data = np.array(self.model.numeric_data[adr : adr + size], dtype=float)
+            return data
+        except Exception:
+            return None
 
     def compute_control(self, current_state, path: PathInput, path_distance: float, goal_qpos: Optional[np.ndarray] = None):
         """
