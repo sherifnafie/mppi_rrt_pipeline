@@ -56,6 +56,11 @@ class LocalPlanner:
             print("[LocalPlanner] No active path")
             return None
 
+        # Find nearest waypoint by Euclidean distance in base space (x, y)
+        current_qpos = np.array(current_state['qpos'])
+        current_base_xy = current_qpos[:2]  # Only x, y for distance (yaw has different units)
+        self.path_index, self.path_distance = self._find_nearest_waypoint(current_base_xy)
+
         goal_qpos = self._goal_from_path(self.path)
         control = self.mppi.compute_control(current_state, self.path, self.path_distance, goal_qpos)
 
@@ -66,12 +71,6 @@ class LocalPlanner:
         if getattr(self.mppi, "path_distances", None) is not None:
             self.path_distances = np.asarray(self.mppi.path_distances)
             self.path_length = float(self.path_distances[-1]) if self.path_distances.size else 0.0
-
-        # Advance reference distance using simulation timestep so the reference stays smooth even if we hold control.
-        step_distance = self.dt * getattr(self.mppi, "desired_speed", 0.0)
-        path_limit = self.path_length
-        self.path_distance = min(path_limit, self.path_distance + step_distance)
-        self.path_index = self._distance_to_index(self.path_distance)
 
         if self._reached_goal(current_state):
             print("[LocalPlanner] Path completed")
@@ -137,6 +136,49 @@ class LocalPlanner:
         diffs = np.diff(arr, axis=0)
         seg_lengths = np.linalg.norm(diffs, axis=1)
         return np.concatenate(([0.0], np.cumsum(seg_lengths)))
+
+    def _find_nearest_waypoint(self, current_xy: np.ndarray) -> tuple:
+        """
+        Find the nearest waypoint by Euclidean distance in base XY space.
+
+        Args:
+            current_xy: ndarray of shape (2,) - current (x, y) position
+
+        Returns:
+            tuple (index, path_distance) of the nearest waypoint
+        """
+        if not self.path or callable(self.path):
+            return 0, 0.0
+
+        # Build array of waypoint XY positions
+        waypoint_xys = []
+        for p in self.path:
+            if isinstance(p, dict):
+                if "base" in p:
+                    waypoint_xys.append(np.asarray(p["base"][:2], dtype=float))
+                elif "qpos" in p:
+                    waypoint_xys.append(np.asarray(p["qpos"][:2], dtype=float))
+            else:
+                waypoint_xys.append(np.asarray(p[:2], dtype=float))
+
+        if not waypoint_xys:
+            return 0, 0.0
+
+        waypoint_xys = np.array(waypoint_xys)
+
+        # Compute Euclidean distances to all waypoints
+        distances = np.linalg.norm(waypoint_xys - current_xy, axis=1)
+
+        # Find nearest waypoint
+        nearest_idx = int(np.argmin(distances))
+
+        # Get path distance at this waypoint
+        if self.path_distances.size > nearest_idx:
+            path_dist = float(self.path_distances[nearest_idx])
+        else:
+            path_dist = 0.0
+
+        return nearest_idx, path_dist
 
     def _distance_to_index(self, distance: float) -> int:
         """Map a path distance to the nearest waypoint index for visualization."""

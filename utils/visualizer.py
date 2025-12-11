@@ -162,18 +162,54 @@ class WaypointVisualizer:
             scene.ngeom += 1
 
     def _compute_path_positions(self, path):
-        """Forward kinematics for each waypoint to get base positions."""
+        """
+        Compute body-center positions for each waypoint using forward kinematics.
+
+        Supports both base-only paths (with 'base' key) and full qpos paths (with 'qpos' key).
+        All paths use FK to get the actual body center position for consistency with
+        the current position marker (which uses data.xpos).
+        """
         if self.path_body_id is None:
             return []
 
         positions = []
         for wp in path or []:
-            qpos = wp.get("qpos") if isinstance(wp, dict) else wp
+            if isinstance(wp, dict):
+                if "base" in wp:
+                    # Base-only path: set base qpos, keep arm at zero, do FK
+                    base = np.asarray(wp["base"], dtype=float)
+                    self.ghost_data.qpos[:] = 0  # Reset all joints
+                    self.ghost_data.qpos[:len(base)] = base  # Set base (x, y, yaw)
+                    mujoco.mj_forward(self.model, self.ghost_data)
+                    if hasattr(self.ghost_data, "xipos"):
+                        pos = self.ghost_data.xipos[self.path_body_id]
+                    else:
+                        pos = self.ghost_data.xpos[self.path_body_id]
+                    positions.append(np.array(pos, dtype=float))
+                    continue
+                elif "qpos" in wp:
+                    qpos = wp["qpos"]
+                else:
+                    continue
+            else:
+                qpos = wp
+
+            # Full qpos or raw array: do FK
             qpos_arr = np.asarray(qpos, dtype=float)
-            if qpos_arr.shape != (self.model.nq,):
-                print(f"[Visualizer] Skipping waypoint with qpos shape {qpos_arr.shape}, expected {(self.model.nq,)}")
-                continue
-            self.ghost_data.qpos[:] = qpos_arr
+
+            if qpos_arr.size <= 3:
+                # Treat as base-only (x, y, yaw) or (x, y) - do FK
+                self.ghost_data.qpos[:] = 0
+                self.ghost_data.qpos[:qpos_arr.size] = qpos_arr
+            elif qpos_arr.shape == (self.model.nq,):
+                # Full qpos
+                self.ghost_data.qpos[:] = qpos_arr
+            else:
+                # Partial qpos - set what we have
+                self.ghost_data.qpos[:] = 0
+                n = min(qpos_arr.size, self.model.nq)
+                self.ghost_data.qpos[:n] = qpos_arr[:n]
+
             mujoco.mj_forward(self.model, self.ghost_data)
             if hasattr(self.ghost_data, "xipos"):
                 pos = self.ghost_data.xipos[self.path_body_id]
@@ -181,7 +217,7 @@ class WaypointVisualizer:
                 pos = self.ghost_data.xpos[self.path_body_id]
             positions.append(np.array(pos, dtype=float))
 
-        if not positions:
+        if not positions and path:
             print("[Visualizer] No waypoint positions computed for path markers.")
         return positions
 
