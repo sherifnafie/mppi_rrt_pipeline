@@ -53,3 +53,8 @@ class MPPIConfig:
     # This is the desired arm joint positions (for DOFs >= BASE_DOFS)
     tucked_arm_pose: Optional[Sequence[float]] = None
     arm_pose_weight: float = 0.05  # weight for arm pose cost (keep tucked without fighting base tracking)
+
+    # Near-goal behavior: scale noise down and bias arm towards goal pose
+    near_goal_distance: float = 0.25  # meters of remaining path distance to treat as near-goal
+    near_goal_noise_scale: float = 0.25  # multiply noise_sigma by this when near-goal
+    near_goal_arm_weight: Optional[float] = 0.15  # if set, overrides arm_pose_weight when near-goal

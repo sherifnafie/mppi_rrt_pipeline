@@ -119,8 +119,6 @@ class MPPI:
                 self.active_qpos_mask,
                 self.active_ctrl_mask,
                 self.base_cost_weights,
-                self.tucked_arm_pose,
-                self.arm_pose_weight,
                 self.ee_body_id,
             )
             self._rollout_fn_cpu = None
@@ -135,8 +133,6 @@ class MPPI:
                 self.active_qpos_mask,
                 self.active_ctrl_mask,
                 self.base_cost_weights,
-                self.tucked_arm_pose,
-                self.arm_pose_weight,
                 self.ee_body_id,
             )
 
@@ -179,12 +175,34 @@ class MPPI:
         # Base goal is the last waypoint in the base path
         base_goal = self._select_base_goal(goal_qpos, base_path_array)
 
-        # Nominal sequence aims along the base path; arm controls aim to maintain tucked pose
-        base_seq = self._nominal_sequence(qpos0, base_path_array, path_distances, path_distance)
+        # Near-goal heuristics: reduce noise and bias arm towards goal pose.
+        remaining_dist = max(self.path_length - path_distance, 0.0)
+        current_base = qpos0[:BASE_DOFS]
+        base_goal_arr = np.asarray(base_goal, dtype=float)
+        base_dist = np.linalg.norm(current_base[:2] - base_goal_arr[:2])
+        near_goal = (remaining_dist <= self.cfg.near_goal_distance) or (base_dist <= self.cfg.near_goal_distance)
+
+        num_arm_dofs = self.nq - BASE_DOFS
+        goal_arm = None
+        if goal_qpos is not None:
+            goal_arr = np.asarray(goal_qpos, dtype=float)
+            if goal_arr.size > BASE_DOFS:
+                goal_arm = goal_arr[BASE_DOFS:]
+                if goal_arm.size != num_arm_dofs:
+                    goal_arm = np.pad(goal_arm, (0, max(0, num_arm_dofs - goal_arm.size)))[:num_arm_dofs]
+
+        arm_target_np = goal_arm if (near_goal and goal_arm is not None) else np.asarray(self.tucked_arm_pose)
+        arm_weight = float(self.arm_pose_weight)
+        if near_goal and self.cfg.near_goal_arm_weight is not None:
+            arm_weight = float(self.cfg.near_goal_arm_weight)
+
+        # Nominal sequence aims along the base path; arm controls aim to maintain target pose
+        base_seq = self._nominal_sequence(qpos0, base_path_array, path_distances, path_distance, arm_target_np)
 
         self.rng, sub = jax.random.split(self.rng)
         noise = jax.random.normal(sub, (self.cfg.num_samples, self.cfg.horizon, self.nu))
-        noise = noise * self.noise_sigma
+        noise_sigma = self.noise_sigma * (self.cfg.near_goal_noise_scale if near_goal else 1.0)
+        noise = noise * noise_sigma
         noise = noise * self.active_ctrl_mask
         u_samples = base_seq[None, :, :] + noise
 
@@ -198,6 +216,8 @@ class MPPI:
                 jnp.asarray(base_goal, dtype=jnp.float32),
                 jnp.asarray(path_distance, dtype=jnp.float32),
                 jnp.asarray(self.desired_speed, dtype=jnp.float32),
+                jnp.asarray(arm_target_np, dtype=jnp.float32),
+                jnp.asarray(arm_weight, dtype=jnp.float32),
             )
             costs_np = np.asarray(costs)
             u_samples_np = np.asarray(u_samples)
@@ -210,6 +230,8 @@ class MPPI:
                 np.asarray(base_goal, dtype=float),
                 float(path_distance),
                 float(self.desired_speed),
+                np.asarray(arm_target_np, dtype=float),
+                float(arm_weight),
             )
             u_samples_np = np.asarray(u_samples)
 
@@ -331,11 +353,12 @@ class MPPI:
         base_path_array: jnp.ndarray,
         path_distances: jnp.ndarray,
         path_distance: float,
+        arm_target: Optional[np.ndarray],
     ) -> jnp.ndarray:
         """
         Nominal controls follow the distance-parameterized base reference using finite differences.
         For base DOFs: q_ref_t = interpolate(s_t) with s_t = path_distance + desired_speed * t * dt.
-        For arm DOFs: gentle drift towards tucked pose.
+        For arm DOFs: gentle drift towards a target pose (tucked by default).
         u_nom_t = (q_ref_{t+1} - q_ref_t) / dt.
         """
         s_values = path_distance + self.desired_speed * self.dt * np.arange(self.cfg.horizon + 1)
@@ -343,7 +366,10 @@ class MPPI:
         # Build full qpos reference sequence
         refs = []
         current_arm = qpos0[BASE_DOFS:]  # Current arm position
-        tucked_arm = np.asarray(self.tucked_arm_pose)
+        target_arm = np.asarray(arm_target) if arm_target is not None else np.asarray(self.tucked_arm_pose)
+        num_arm = current_arm.shape[0]
+        if target_arm.shape[0] != num_arm:
+            target_arm = np.pad(target_arm, (0, max(0, num_arm - target_arm.shape[0])))[:num_arm]
 
         for i, s in enumerate(s_values):
             # Interpolate base reference from path
@@ -351,10 +377,10 @@ class MPPI:
             if base_ref is None:
                 base_ref = qpos0[:BASE_DOFS]
 
-            # For arm: gentle interpolation towards tucked pose over the horizon
+            # For arm: gentle interpolation towards target over the horizon
             # This creates a soft drift rather than aggressive correction
             arm_alpha = min(1.0, i / max(1, self.cfg.horizon))
-            arm_ref = (1.0 - arm_alpha * 0.1) * current_arm + (arm_alpha * 0.1) * tucked_arm
+            arm_ref = (1.0 - arm_alpha * 0.1) * current_arm + (arm_alpha * 0.1) * target_arm
 
             # Combine base and arm refs
             full_ref = np.concatenate([base_ref, arm_ref])
