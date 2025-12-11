@@ -246,10 +246,14 @@ class MPPI:
             full[active_dofs] = sigma
             sigma = full
         else:
-            raise ValueError(
-                f"noise_sigma must be a scalar or have length {self.nu} "
-                f"(all controls) or {active_dofs.size} (active_dofs); got shape {sigma.shape}"
-            )
+            # Be forgiving: pad or truncate to match actuator count using last value.
+            target = self.nu
+            if sigma.size < target:
+                print(f"[MPPI] Warning: noise_sigma len {sigma.size} < nu {target}; padding with {sigma[-1]:.3f}")
+                sigma = np.pad(sigma, (0, target - sigma.size), constant_values=float(sigma[-1]))
+            else:
+                print(f"[MPPI] Warning: noise_sigma len {sigma.size} > nu {target}; truncating extra entries")
+                sigma = sigma[:target]
         sigma = np.maximum(sigma, 0.0)
         sigma = sigma * np.asarray(self.active_ctrl_mask, dtype=float)
         return jnp.asarray(sigma, dtype=jnp.float32)
