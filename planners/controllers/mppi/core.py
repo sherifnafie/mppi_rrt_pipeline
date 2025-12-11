@@ -106,6 +106,7 @@ class MPPI:
         self.desired_speed = float(self.cfg.desired_speed)
         self.path_length = 0.0  # total distance along the current path
         self.path_distances: Optional[jnp.ndarray] = None
+        self._was_near_goal = False
 
         # Prefer MJX (GPU-capable); fall back to a slower CPU rollout if missing.
         self._use_mjx = (mjx is not None) and hasattr(mjx, "make_model") and hasattr(mjx, "step")
@@ -181,6 +182,12 @@ class MPPI:
         base_goal_arr = np.asarray(base_goal, dtype=float)
         base_dist = np.linalg.norm(current_base[:2] - base_goal_arr[:2])
         near_goal = (remaining_dist <= self.cfg.near_goal_distance) or (base_dist <= self.cfg.near_goal_distance)
+        if near_goal != self._was_near_goal and self.debug is not None:
+            if near_goal:
+                print(f"[MPPI] Entering near-goal mode (remaining {remaining_dist:.3f} m, base_dist {base_dist:.3f} m)")
+            else:
+                print("[MPPI] Exiting near-goal mode")
+        self._was_near_goal = near_goal
 
         num_arm_dofs = self.nq - BASE_DOFS
         goal_arm = None

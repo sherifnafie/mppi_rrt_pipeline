@@ -28,14 +28,16 @@ class LocalPlanner:
         self.path_index = 0
         self.dt = model.opt.timestep
         self.mppi = MPPI(model)
+        self.goal_qpos = None
 
-    def set_path(self, path):
+    def set_path(self, path, goal_qpos=None):
         """Set or replace the active path."""
         self.path = path or []
         self.path_distance = 0.0
         self.path_distances = self._compute_path_distances(self.path)
         self.path_length = float(self.path_distances[-1]) if self.path_distances.size else 0.0
         self.path_index = 0
+        self.goal_qpos = None if goal_qpos is None else np.asarray(goal_qpos, dtype=float)
         self.mppi.reset()
 
     def compute_control(self, current_state, path):
@@ -61,7 +63,7 @@ class LocalPlanner:
         current_base_xy = current_qpos[:2]  # Only x, y for distance (yaw has different units)
         self.path_index, self.path_distance = self._find_nearest_waypoint(current_base_xy)
 
-        goal_qpos = self._goal_from_path(self.path)
+        goal_qpos = self.goal_qpos if self.goal_qpos is not None else self._goal_from_path(self.path)
         control = self.mppi.compute_control(current_state, self.path, self.path_distance, goal_qpos)
 
         if control is None:

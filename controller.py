@@ -69,7 +69,7 @@ class BartenderController:
 
         print(f"[Controller] Planning path to goal '{goal_name}'")
         self.current_path = self.global_planner.plan(current_state["qpos"], goal_qpos)
-        self.local_planner.set_path(self.current_path)
+        self.local_planner.set_path(self.current_path, goal_qpos=goal_qpos)
 
         if self.visualizer:
             self.visualizer.visualize_path(self.current_path, 0)
