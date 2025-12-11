@@ -1,6 +1,10 @@
 import numpy as np
 from planners.controllers import MPPI
 
+# Number of base DOFs (x, y, yaw) - must match global_planner and mppi config
+BASE_DOFS = 3
+
+
 class LocalPlanner:
     """
     Local motion planner that uses an MPPI-style controller to follow the
@@ -75,34 +79,57 @@ class LocalPlanner:
 
         return control
 
-    def _reached_goal(self, current_state, threshold=0.01): #TODO: Decouple base and arm / revamp logic of this function
-        """Check if current configuration is close enough to the final goal."""
+    def _reached_goal(self, current_state, threshold=0.01):
+        """Check if base position is close enough to the final base goal."""
         current_qpos = np.array(current_state['qpos'])
-        target_qpos = self._goal_from_path(self.path)
-        if target_qpos is None:
+        current_base = current_qpos[:BASE_DOFS]
+        target_base = self._goal_from_path(self.path)
+        if target_base is None:
             return False
-        distance = np.linalg.norm(target_qpos - current_qpos)
+        distance = np.linalg.norm(target_base - current_base)
         return distance < threshold
 
     def _goal_from_path(self, path):
+        """Extract the base goal (x, y, yaw) from the path's last waypoint."""
         if callable(path) or not path:
             return None
         last = path[-1]
-        if isinstance(last, dict) and "qpos" in last:
-            return np.array(last["qpos"])
-        return np.array(last)
+        if isinstance(last, dict):
+            if "base" in last:
+                return np.array(last["base"])
+            elif "qpos" in last:
+                # Extract base from full qpos for backwards compatibility
+                return np.array(last["qpos"][:BASE_DOFS])
+        # Raw array - extract base
+        arr = np.array(last)
+        if arr.size > BASE_DOFS:
+            return arr[:BASE_DOFS]
+        return arr
 
     def _compute_path_distances(self, path):
-        """Compute cumulative distances for the provided path waypoints."""
+        """Compute cumulative distances for the provided base-only path waypoints."""
         if path is None:
             return np.zeros((0,), dtype=float)
         if callable(path):
             path_array = self.mppi._prepare_path(path)
-            arr = np.asarray(path_array) if path_array is not None else np.zeros((0, self.model.nq))
+            arr = np.asarray(path_array) if path_array is not None else np.zeros((0, BASE_DOFS))
         else:
             if not path:
                 return np.zeros((0,), dtype=float)
-            arr = np.asarray([p.get("qpos") if isinstance(p, dict) else p for p in path], dtype=float)
+            # Extract base from each waypoint
+            points = []
+            for p in path:
+                if isinstance(p, dict):
+                    if "base" in p:
+                        points.append(np.asarray(p["base"], dtype=float))
+                    elif "qpos" in p:
+                        points.append(np.asarray(p["qpos"][:BASE_DOFS], dtype=float))
+                else:
+                    waypoint = np.asarray(p, dtype=float)
+                    if waypoint.size > BASE_DOFS:
+                        waypoint = waypoint[:BASE_DOFS]
+                    points.append(waypoint)
+            arr = np.asarray(points, dtype=float)
         if arr.ndim == 1:
             arr = arr[None, :]
         if arr.size == 0:

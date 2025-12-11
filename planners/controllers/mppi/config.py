@@ -5,6 +5,9 @@ from typing import Callable, Optional, Sequence, Union
 
 PathInput = Union[Sequence[dict], Sequence[np.ndarray], Callable[[float], np.ndarray]]
 
+# Number of base DOFs (x, y, yaw)
+BASE_DOFS = 3
+
 
 @dataclass
 class MPPIConfig:
@@ -31,3 +34,10 @@ class MPPIConfig:
     active_dofs: Optional[Sequence[int]] = None  # if set, only these qpos (and matching actuators) are used
     # ee_body_name: Optional[str] = "link_gripper"  # used for spill/tilt cost; can be None to disable
     ee_body_name: Optional[str] = None  # used for spill/tilt cost; can be None to disable
+
+    # Arm pose cost: incentivize keeping arm in a tucked/default pose during navigation
+    # This is the desired arm joint positions (for DOFs >= BASE_DOFS)
+    tucked_arm_pose: Optional[Sequence[float]] = field(
+        default_factory=lambda: np.array([0.0, 0.0, 0.0])  # default tucked pose for 3 arm joints
+    )
+    arm_pose_weight: float = 0.1  # weight for arm pose cost (small to allow flexibility)

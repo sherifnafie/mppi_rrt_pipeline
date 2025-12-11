@@ -7,7 +7,7 @@ try:
 except Exception:  # pragma: no cover - only triggers on old mujoco builds
     mjx = None
 from typing import Optional, Sequence, Union
-from .config import MPPIConfig, PathInput
+from .config import MPPIConfig, PathInput, BASE_DOFS
 from .costs import build_rollout_fn, build_rollout_fn_cpu
 from .debug import DebugFlags, create_debug
 
@@ -74,7 +74,23 @@ class MPPI:
 
         self.ee_body_id = self._lookup_body_id(self.cfg.ee_body_name)
 
-        self.state_cost_weights = jnp.ones((self.nq,), dtype=jnp.float32).at[:3].set(0.5)
+        # Base tracking weights (only for first BASE_DOFS)
+        self.base_cost_weights = jnp.ones((BASE_DOFS,), dtype=jnp.float32) * 0.5
+
+        # Tucked arm pose for arm DOFs (nq - BASE_DOFS)
+        num_arm_dofs = self.nq - BASE_DOFS
+        if self.cfg.tucked_arm_pose is not None:
+            tucked = np.asarray(self.cfg.tucked_arm_pose, dtype=float)
+            if tucked.size != num_arm_dofs:
+                print(f"[MPPI] Warning: tucked_arm_pose size {tucked.size} != num_arm_dofs {num_arm_dofs}, padding/truncating")
+                if tucked.size < num_arm_dofs:
+                    tucked = np.pad(tucked, (0, num_arm_dofs - tucked.size))
+                else:
+                    tucked = tucked[:num_arm_dofs]
+            self.tucked_arm_pose = jnp.asarray(tucked, dtype=jnp.float32)
+        else:
+            self.tucked_arm_pose = jnp.zeros((num_arm_dofs,), dtype=jnp.float32)
+        self.arm_pose_weight = float(self.cfg.arm_pose_weight)
 
         self.desired_speed = float(self.cfg.desired_speed)
         self.path_length = 0.0  # total distance along the current path
@@ -91,7 +107,9 @@ class MPPI:
                 self.dt,
                 self.active_qpos_mask,
                 self.active_ctrl_mask,
-                self.state_cost_weights,
+                self.base_cost_weights,
+                self.tucked_arm_pose,
+                self.arm_pose_weight,
                 self.ee_body_id,
             )
             self._rollout_fn_cpu = None
@@ -105,31 +123,37 @@ class MPPI:
                 self.dt,
                 self.active_qpos_mask,
                 self.active_ctrl_mask,
-                self.state_cost_weights,
+                self.base_cost_weights,
+                self.tucked_arm_pose,
+                self.arm_pose_weight,
                 self.ee_body_id,
             )
 
     def compute_control(self, current_state, path: PathInput, path_distance: float, goal_qpos: Optional[np.ndarray] = None):
         """
         Control update flow (path_distance measured in distance units along the path):
-        1) convert path into a dense array (discrete or sampled continuous)
+        1) convert path into a dense base-only array (discrete or sampled continuous)
         2) generate nominal + noisy sequences around the distance-parameterized reference
         3) roll out and soft-min the first control
+
+        The path is expected to be in base space only (x, y, yaw).
+        Arm pose is controlled via a separate cost term towards the tucked pose.
         """
-        # Convert path to array (supports discrete waypoints or callable continuous paths).
-        path_array = self._prepare_path(path)
-        if path_array is None or path_array.shape[0] == 0:
+        # Convert path to base-only array (supports discrete waypoints or callable continuous paths).
+        base_path_array = self._prepare_path(path)
+        if base_path_array is None or base_path_array.shape[0] == 0:
             return None
 
-        path_distances = self._cumulative_distances(path_array)
+        path_distances = self._cumulative_distances(base_path_array)
         self.path_distances = path_distances
         self.path_length = float(path_distances[-1]) if path_distances.size > 0 else 0.0
 
         qpos0 = np.asarray(current_state["qpos"], dtype=float)
-        goal = self._select_goal(goal_qpos, path_array)
+        # Base goal is the last waypoint in the base path
+        base_goal = self._select_base_goal(goal_qpos, base_path_array)
 
-        # Nominal sequence aims along the path; samples add zero-mean noise around it.
-        base_seq = self._nominal_sequence(qpos0, path_array, path_distances, path_distance)
+        # Nominal sequence aims along the base path; arm controls aim to maintain tucked pose
+        base_seq = self._nominal_sequence(qpos0, base_path_array, path_distances, path_distance)
 
         self.rng, sub = jax.random.split(self.rng)
         noise = jax.random.normal(sub, (self.cfg.num_samples, self.cfg.horizon, self.nu))
@@ -142,9 +166,9 @@ class MPPI:
             costs = self._rollout_fn(
                 jnp.asarray(qpos0, dtype=jnp.float32),
                 u_samples,
-                path_array,
+                base_path_array,
                 path_distances,
-                jnp.asarray(goal, dtype=jnp.float32),
+                jnp.asarray(base_goal, dtype=jnp.float32),
                 jnp.asarray(path_distance, dtype=jnp.float32),
                 jnp.asarray(self.desired_speed, dtype=jnp.float32),
             )
@@ -154,9 +178,9 @@ class MPPI:
             costs_np = self._rollout_fn_cpu(
                 np.asarray(qpos0, dtype=float),
                 np.asarray(u_samples),
-                np.asarray(path_array),
+                np.asarray(base_path_array),
                 np.asarray(path_distances),
-                np.asarray(goal, dtype=float),
+                np.asarray(base_goal, dtype=float),
                 float(path_distance),
                 float(self.desired_speed),
             )
@@ -180,7 +204,7 @@ class MPPI:
                 u0=u0,
                 path_distance=path_distance,
                 desired_speed=self.desired_speed,
-                goal=goal,
+                goal=base_goal,
             )
 
         return np.asarray(u0)
@@ -234,8 +258,9 @@ class MPPI:
 
     def _prepare_path(self, path: PathInput) -> Optional[jnp.ndarray]:
         """
-        Convert input path to a dense array; samples callables uniformly in [0,1].
-        Discrete paths accept dicts with 'qpos' or raw arrays. Returned array has shape (N, nq).
+        Convert input path to a dense base-only array; samples callables uniformly in [0,1].
+        Discrete paths accept dicts with 'base' key (preferred) or 'qpos' (extracts first 3).
+        Returned array has shape (N, BASE_DOFS) for base-only path.
         """
         if path is None:
             return None
@@ -243,73 +268,111 @@ class MPPI:
             samples = []
             for i in range(self.cfg.continuous_samples):
                 s = i / max(1, self.cfg.continuous_samples - 1)
-                samples.append(np.asarray(path(s), dtype=float))
+                waypoint = np.asarray(path(s), dtype=float)
+                # Extract base (first 3 DOFs) if full qpos is returned
+                if waypoint.size > BASE_DOFS:
+                    waypoint = waypoint[:BASE_DOFS]
+                samples.append(waypoint)
             arr = np.stack(samples, axis=0)
         else:
-            arr = np.asarray(
-                [p["qpos"] if isinstance(p, dict) else p for p in path],
-                dtype=float,
-            )
+            points = []
+            for p in path:
+                if isinstance(p, dict):
+                    if "base" in p:
+                        points.append(np.asarray(p["base"], dtype=float))
+                    elif "qpos" in p:
+                        # Extract base from full qpos for backwards compatibility
+                        points.append(np.asarray(p["qpos"][:BASE_DOFS], dtype=float))
+                    else:
+                        raise ValueError("Path dict must have 'base' or 'qpos' key")
+                else:
+                    waypoint = np.asarray(p, dtype=float)
+                    if waypoint.size > BASE_DOFS:
+                        waypoint = waypoint[:BASE_DOFS]
+                    points.append(waypoint)
+            arr = np.asarray(points, dtype=float)
         if arr.size == 0:
             return None
         if arr.ndim == 1:
             arr = arr[None, :]
         return jnp.asarray(arr, dtype=jnp.float32)
 
-    def _select_goal(self, goal_qpos: Optional[np.ndarray], path_array: jnp.ndarray) -> np.ndarray:
-        """Use explicit goal if provided; otherwise return the last path waypoint."""
+    def _select_base_goal(self, goal_qpos: Optional[np.ndarray], base_path_array: jnp.ndarray) -> np.ndarray:
+        """
+        Get base goal: extract base from explicit goal_qpos if provided;
+        otherwise return the last waypoint in the base path.
+        """
         if goal_qpos is not None:
-            return np.asarray(goal_qpos, dtype=float)
-        return np.asarray(path_array[-1], dtype=float)
+            goal = np.asarray(goal_qpos, dtype=float)
+            if goal.size > BASE_DOFS:
+                return goal[:BASE_DOFS]
+            return goal
+        return np.asarray(base_path_array[-1], dtype=float)
 
     def _nominal_sequence(
         self,
         qpos0: np.ndarray,
-        path_array: jnp.ndarray,
+        base_path_array: jnp.ndarray,
         path_distances: jnp.ndarray,
         path_distance: float,
     ) -> jnp.ndarray:
         """
-        Nominal controls follow the distance-parameterized reference using finite differences.
-        q_ref_t = interpolate(s_t) with s_t = path_distance + desired_speed * t * dt.
+        Nominal controls follow the distance-parameterized base reference using finite differences.
+        For base DOFs: q_ref_t = interpolate(s_t) with s_t = path_distance + desired_speed * t * dt.
+        For arm DOFs: gentle drift towards tucked pose.
         u_nom_t = (q_ref_{t+1} - q_ref_t) / dt.
         """
         s_values = path_distance + self.desired_speed * self.dt * np.arange(self.cfg.horizon + 1)
+
+        # Build full qpos reference sequence
         refs = []
-        for s in s_values:
-            q_ref = self._interp_path_by_distance_np(path_array, path_distances, s)
-            if q_ref is None:
-                q_ref = qpos0
-            refs.append(q_ref)
+        current_arm = qpos0[BASE_DOFS:]  # Current arm position
+        tucked_arm = np.asarray(self.tucked_arm_pose)
+
+        for i, s in enumerate(s_values):
+            # Interpolate base reference from path
+            base_ref = self._interp_base_by_distance_np(base_path_array, path_distances, s)
+            if base_ref is None:
+                base_ref = qpos0[:BASE_DOFS]
+
+            # For arm: gentle interpolation towards tucked pose over the horizon
+            # This creates a soft drift rather than aggressive correction
+            arm_alpha = min(1.0, i / max(1, self.cfg.horizon))
+            arm_ref = (1.0 - arm_alpha * 0.1) * current_arm + (arm_alpha * 0.1) * tucked_arm
+
+            # Combine base and arm refs
+            full_ref = np.concatenate([base_ref, arm_ref])
+            refs.append(full_ref)
+
         refs_arr = np.asarray(refs, dtype=float)
         diffs = np.diff(refs_arr, axis=0)
         seq = diffs / max(self.dt, 1e-6)
         seq = seq * np.asarray(self.active_ctrl_mask)
         return jnp.asarray(seq, dtype=jnp.float32)
 
-    def _interp_path_by_distance_np(
+    def _interp_base_by_distance_np(
         self,
-        path_array: jnp.ndarray,
+        base_path_array: jnp.ndarray,
         path_distances: jnp.ndarray,
         s: float,
     ) -> Optional[np.ndarray]:
-        """Linear interpolation of path at distance s along the path."""
-        if path_array.shape[0] == 0:
+        """Linear interpolation of base path at distance s along the path."""
+        if base_path_array.shape[0] == 0:
             return None
-        if path_array.shape[0] == 1:
-            return np.asarray(path_array[0])
+        if base_path_array.shape[0] == 1:
+            return np.asarray(base_path_array[0])
 
         distances = np.asarray(path_distances, dtype=float)
         total_length = distances[-1] if distances.size > 0 else 0.0
         s_clamped = float(np.clip(s, 0.0, total_length))
         idx = int(np.searchsorted(distances, s_clamped, side="right") - 1)
-        idx = int(np.clip(idx, 0, path_array.shape[0] - 2))
+        idx = int(np.clip(idx, 0, base_path_array.shape[0] - 2))
         s0, s1 = distances[idx], distances[idx + 1]
         denom = max(s1 - s0, 1e-6)
         alpha = (s_clamped - s0) / denom
-        q0 = np.asarray(path_array[idx])
-        q1 = np.asarray(path_array[idx + 1])
-        return (1.0 - alpha) * q0 + alpha * q1
+        base0 = np.asarray(base_path_array[idx])
+        base1 = np.asarray(base_path_array[idx + 1])
+        return (1.0 - alpha) * base0 + alpha * base1
 
     def _cumulative_distances(self, path_array: jnp.ndarray) -> jnp.ndarray:
         """

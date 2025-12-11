@@ -7,6 +7,8 @@ try:
 except Exception:  # pragma: no cover - only triggers on old mujoco builds
     mjx = None
 
+from .config import BASE_DOFS
+
 
 def build_rollout_fn(
     mjx_model,
@@ -14,14 +16,18 @@ def build_rollout_fn(
     dt: float,
     active_qpos_mask: jnp.ndarray,
     active_ctrl_mask: jnp.ndarray,
-    state_cost_weights: jnp.ndarray,
+    base_cost_weights: jnp.ndarray,
+    tucked_arm_pose: jnp.ndarray,
+    arm_pose_weight: float,
     ee_body_id: int,
 ):
     """
     Returns a JIT + vmap-ed rollout evaluator:
     - integrates controls on MJX
-    - accumulates path tracking, control effort, collision, spill, and terminal costs
-    Path tracking is performed against distance-parameterized references.
+    - accumulates base path tracking, arm pose, control effort, collision, spill, and terminal costs
+
+    Path tracking is performed in base space only (first BASE_DOFS).
+    Arm pose cost incentivizes keeping the arm in a tucked configuration.
     """
     if mjx is None:
         raise RuntimeError("MJX not available; cannot build rollout fn. Upgrade mujoco for GPU MJX support.")
@@ -30,30 +36,32 @@ def build_rollout_fn(
     control_penalty = jnp.asarray(cfg.control_penalty, dtype=jnp.float32)
     spill_penalty = jnp.asarray(cfg.spill_penalty, dtype=jnp.float32)
     terminal_weight = jnp.asarray(cfg.terminal_weight, dtype=jnp.float32)
+    arm_weight = jnp.asarray(arm_pose_weight, dtype=jnp.float32)
     ee_id = ee_body_id if ee_body_id is not None else -1
 
-    def interpolate_by_distance(path: jnp.ndarray, path_distances: jnp.ndarray, s: jnp.ndarray) -> jnp.ndarray:
+    def interpolate_base_by_distance(base_path: jnp.ndarray, path_distances: jnp.ndarray, s: jnp.ndarray) -> jnp.ndarray:
         """
-        Interpolate along the path using cumulative distance coordinates.
+        Interpolate along the base path using cumulative distance coordinates.
         s is clamped into [0, total_length] before interpolation.
+        Returns base pose (x, y, yaw).
         """
-        if path.shape[0] == 1:
-            return path[0]
+        if base_path.shape[0] == 1:
+            return base_path[0]
 
         total_length = path_distances[-1] if path_distances.shape[0] > 0 else jnp.array(0.0, dtype=jnp.float32)
         s_clamped = jnp.clip(s, 0.0, total_length)
 
         idx = jnp.searchsorted(path_distances, s_clamped, side="right") - 1
-        idx = jnp.clip(idx, 0, path.shape[0] - 2)
+        idx = jnp.clip(idx, 0, base_path.shape[0] - 2)
 
         s0 = path_distances[idx]
         s1 = path_distances[idx + 1]
         denom = jnp.maximum(s1 - s0, 1e-6)
         alpha = (s_clamped - s0) / denom
 
-        q0 = path[idx]
-        q1 = path[idx + 1]
-        return (1.0 - alpha) * q0 + alpha * q1
+        b0 = base_path[idx]
+        b1 = base_path[idx + 1]
+        return (1.0 - alpha) * b0 + alpha * b1
 
     def spill_cost(xmat_row: jnp.ndarray) -> jnp.ndarray:
         rot = xmat_row.reshape(3, 3)
@@ -64,14 +72,15 @@ def build_rollout_fn(
     def single_rollout(
         qpos0: jnp.ndarray,
         u_seq: jnp.ndarray,
-        path: jnp.ndarray,
+        base_path: jnp.ndarray,
         path_distances: jnp.ndarray,
-        goal: jnp.ndarray,
+        base_goal: jnp.ndarray,
         s0: jnp.ndarray,
         desired_speed: jnp.ndarray,
     ) -> jnp.ndarray:
         """
         Roll out one control sequence and accumulate costs.
+        Base tracking uses the base path, arm pose cost uses tucked_arm_pose.
         """
         d = mjx.make_data(mjx_model)
         d = d.replace(qpos=qpos0, qvel=jnp.zeros_like(d.qvel))
@@ -83,10 +92,18 @@ def build_rollout_fn(
             d = d.replace(ctrl=ctrl)
             d = mjx.step(mjx_model, d)
 
-            # Path tracking + smoothness.
-            desired = interpolate_by_distance(path, path_distances, s)
-            err = (d.qpos - desired) * active_qpos_mask
-            cost += jnp.dot(err * state_cost_weights, err)
+            # Base path tracking: only track first BASE_DOFS against base path
+            desired_base = interpolate_base_by_distance(base_path, path_distances, s)
+            current_base = d.qpos[:BASE_DOFS]
+            base_err = (current_base - desired_base) * active_qpos_mask[:BASE_DOFS]
+            cost += jnp.dot(base_err * base_cost_weights, base_err)
+
+            # Arm pose cost: incentivize keeping arm in tucked pose
+            current_arm = d.qpos[BASE_DOFS:]
+            arm_err = current_arm - tucked_arm_pose
+            cost += arm_weight * jnp.dot(arm_err, arm_err)
+
+            # Control effort penalty
             cost += control_penalty * jnp.dot(ctrl, ctrl)
 
             # Penalties that do not terminate the rollout.
@@ -96,8 +113,10 @@ def build_rollout_fn(
 
             s = s + desired_speed * dt
 
-        final_err = (d.qpos - goal) * active_qpos_mask
-        cost += terminal_weight * jnp.dot(final_err, final_err)
+        # Terminal cost: base goal only (arm goal handled separately via arm_pose_cost)
+        final_base = d.qpos[:BASE_DOFS]
+        final_base_err = (final_base - base_goal) * active_qpos_mask[:BASE_DOFS]
+        cost += terminal_weight * jnp.dot(final_base_err, final_base_err)
         return cost
 
     return jax.jit(
@@ -114,40 +133,46 @@ def build_rollout_fn_cpu(
     dt: float,
     active_qpos_mask: jnp.ndarray,
     active_ctrl_mask: jnp.ndarray,
-    state_cost_weights: jnp.ndarray,
+    base_cost_weights: jnp.ndarray,
+    tucked_arm_pose: jnp.ndarray,
+    arm_pose_weight: float,
     ee_body_id: int,
 ):
     """
     Slower CPU fallback using plain MuJoCo (no JAX/MJX available).
+    Path tracking is performed in base space only (first BASE_DOFS).
+    Arm pose cost incentivizes keeping the arm in a tucked configuration.
     """
     horizon = cfg.horizon
     collision_penalty = float(cfg.collision_penalty)
     control_penalty = float(cfg.control_penalty)
     spill_penalty = float(cfg.spill_penalty)
     terminal_weight = float(cfg.terminal_weight)
+    arm_weight = float(arm_pose_weight)
     ee_id = ee_body_id if ee_body_id is not None else -1
     active_q_mask_np = np.asarray(active_qpos_mask, dtype=float)
     active_ctrl_mask_np = np.asarray(active_ctrl_mask, dtype=float)
-    state_w_np = np.asarray(state_cost_weights, dtype=float)
+    base_w_np = np.asarray(base_cost_weights, dtype=float)
+    tucked_arm_np = np.asarray(tucked_arm_pose, dtype=float)
 
-    def interpolate(path_np: np.ndarray, path_distances: np.ndarray, s: float) -> np.ndarray:
+    def interpolate_base(base_path_np: np.ndarray, path_distances: np.ndarray, s: float) -> np.ndarray:
         """
-        CPU version of the distance-based interpolation used in rollout.
+        CPU version of the distance-based interpolation for base path.
         """
-        if path_np.shape[0] == 1:
-            return path_np[0]
+        if base_path_np.shape[0] == 1:
+            return base_path_np[0]
 
         total_length = path_distances[-1] if path_distances.size > 0 else 0.0
         s_clamped = np.clip(s, 0.0, total_length)
 
         idx = int(np.searchsorted(path_distances, s_clamped, side="right") - 1)
-        idx = int(np.clip(idx, 0, path_np.shape[0] - 2))
+        idx = int(np.clip(idx, 0, base_path_np.shape[0] - 2))
 
         s0 = path_distances[idx]
         s1 = path_distances[idx + 1]
         denom = max(s1 - s0, 1e-6)
         alpha = (s_clamped - s0) / denom
-        return (1.0 - alpha) * path_np[idx] + alpha * path_np[idx + 1]
+        return (1.0 - alpha) * base_path_np[idx] + alpha * base_path_np[idx + 1]
 
     def spill_cost(xmat_row: np.ndarray) -> float:
         rot = xmat_row.reshape(3, 3)
@@ -155,7 +180,7 @@ def build_rollout_fn_cpu(
         tilt = 1.0 - up_world[2]
         return max(0.0, float(tilt))
 
-    def rollout(qpos0, u_samples, path, path_distances, goal, s0, desired_speed):
+    def rollout(qpos0, u_samples, base_path, path_distances, base_goal, s0, desired_speed):
         costs = []
         data = mujoco.MjData(model)
         for u_seq in u_samples:
@@ -173,9 +198,18 @@ def build_rollout_fn_cpu(
                 data.qvel[:] = 0
                 mujoco.mj_forward(model, data)
 
-                desired = interpolate(path, path_distances, s)
-                err = (qpos - desired) * active_q_mask_np
-                cost += float(np.dot(err * state_w_np, err))
+                # Base path tracking: only track first BASE_DOFS against base path
+                desired_base = interpolate_base(base_path, path_distances, s)
+                current_base = qpos[:BASE_DOFS]
+                base_err = (current_base - desired_base) * active_q_mask_np[:BASE_DOFS]
+                cost += float(np.dot(base_err * base_w_np, base_err))
+
+                # Arm pose cost: incentivize keeping arm in tucked pose
+                current_arm = qpos[BASE_DOFS:]
+                arm_err = current_arm - tucked_arm_np
+                cost += arm_weight * float(np.dot(arm_err, arm_err))
+
+                # Control effort penalty
                 cost += control_penalty * float(np.dot(ctrl, ctrl))
 
                 if data.ncon > 0:
@@ -185,8 +219,10 @@ def build_rollout_fn_cpu(
 
                 s += desired_speed * dt
 
-            final_err = (qpos - goal) * active_q_mask_np
-            cost += terminal_weight * float(np.dot(final_err, final_err))
+            # Terminal cost: base goal only
+            final_base = qpos[:BASE_DOFS]
+            final_base_err = (final_base - base_goal) * active_q_mask_np[:BASE_DOFS]
+            cost += terminal_weight * float(np.dot(final_base_err, final_base_err))
             costs.append(cost)
         return np.asarray(costs, dtype=float)
 
