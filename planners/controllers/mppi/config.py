@@ -11,8 +11,8 @@ BASE_DOFS = 3
 
 @dataclass
 class MPPIConfig:
-    horizon: int = 25  # ~0.24s at dt=0.004; short enough for real-time, long enough to see obstacles
-    num_samples: int = 64  # more samples to cover a longer horizon
+    horizon: int = 20  # ~0.24s at dt=0.004; short enough for real-time, long enough to see obstacles
+    num_samples: int = 32  # more samples to cover a longer horizon
     temperature: float = 1.0  # soft-min weight temperature (lambda in MPPI literature)
     noise_sigma: Union[float, Sequence[float], np.ndarray] = field(
         default_factory=lambda: np.array([
@@ -58,3 +58,5 @@ class MPPIConfig:
     near_goal_distance: float = 0.25  # meters of remaining path distance to treat as near-goal
     near_goal_noise_scale: float = 0.25  # multiply noise_sigma by this when near-goal
     near_goal_arm_weight: Optional[float] = 0.15  # if set, overrides arm_pose_weight when near-goal
+    near_goal_base_speed: float = 0.3  # m/s cap for base XY when near-goal
+    near_goal_yaw_speed: float = 0.8  # rad/s cap for base yaw when near-goal

@@ -203,8 +203,16 @@ class MPPI:
         if near_goal and self.cfg.near_goal_arm_weight is not None:
             arm_weight = float(self.cfg.near_goal_arm_weight)
 
-        # Nominal sequence aims along the base path; arm controls aim to maintain target pose
-        base_seq = self._nominal_sequence(qpos0, base_path_array, path_distances, path_distance, arm_target_np)
+        # When near goal, force the reference to the final waypoint and slow desired speed for settling.
+        path_distance_eff = self.path_length if near_goal else path_distance
+        desired_speed_eff = self.cfg.desired_speed if not near_goal else 0.05
+
+        if near_goal:
+            desired_speed_eff = 0.0
+            base_seq = self._goal_seek_sequence(qpos0, base_goal_arr, arm_target_np)
+        else:
+            desired_speed_eff = self.cfg.desired_speed
+            base_seq = self._nominal_sequence(qpos0, base_path_array, path_distances, path_distance_eff, arm_target_np)
 
         self.rng, sub = jax.random.split(self.rng)
         noise = jax.random.normal(sub, (self.cfg.num_samples, self.cfg.horizon, self.nu))
@@ -221,8 +229,8 @@ class MPPI:
                 base_path_array,
                 path_distances,
                 jnp.asarray(base_goal, dtype=jnp.float32),
-                jnp.asarray(path_distance, dtype=jnp.float32),
-                jnp.asarray(self.desired_speed, dtype=jnp.float32),
+                jnp.asarray(path_distance_eff, dtype=jnp.float32),
+                jnp.asarray(desired_speed_eff, dtype=jnp.float32),
                 jnp.asarray(arm_target_np, dtype=jnp.float32),
                 jnp.asarray(arm_weight, dtype=jnp.float32),
             )
@@ -235,8 +243,8 @@ class MPPI:
                 np.asarray(base_path_array),
                 np.asarray(path_distances),
                 np.asarray(base_goal, dtype=float),
-                float(path_distance),
-                float(self.desired_speed),
+                float(path_distance_eff),
+                float(desired_speed_eff),
                 np.asarray(arm_target_np, dtype=float),
                 float(arm_weight),
             )
@@ -399,6 +407,44 @@ class MPPI:
         seq = seq * np.asarray(self.active_ctrl_mask)
         return jnp.asarray(seq, dtype=jnp.float32)
 
+    def _goal_seek_sequence(
+        self,
+        qpos0: np.ndarray,
+        base_goal: np.ndarray,
+        arm_target: np.ndarray,
+    ) -> jnp.ndarray:
+        """
+        Generate a nominal control sequence that directly drives the base toward the goal pose
+        with capped velocities, while arms drift toward the provided target.
+        """
+        seq = np.zeros((self.cfg.horizon, self.nu), dtype=float)
+        current_base = qpos0[:BASE_DOFS]
+        goal_base = np.asarray(base_goal, dtype=float)
+        delta = goal_base - current_base
+        delta[2] = self._wrap_angle(delta[2]) if hasattr(self, "_wrap_angle") else delta[2]
+
+        # Cap base velocities
+        vx = np.clip(delta[0] / max(self.dt, 1e-6), -self.cfg.near_goal_base_speed, self.cfg.near_goal_base_speed)
+        vy = np.clip(delta[1] / max(self.dt, 1e-6), -self.cfg.near_goal_base_speed, self.cfg.near_goal_base_speed)
+        wz = np.clip(delta[2] / max(self.dt, 1e-6), -self.cfg.near_goal_yaw_speed, self.cfg.near_goal_yaw_speed)
+
+        base_u = np.array([vx, vy, wz], dtype=float)
+
+        # Arm drift toward target (gentle)
+        current_arm = qpos0[BASE_DOFS:]
+        target_arm = np.asarray(arm_target, dtype=float)
+        if target_arm.shape[0] != current_arm.shape[0]:
+            target_arm = np.pad(target_arm, (0, max(0, current_arm.shape[0] - target_arm.shape[0])))[: current_arm.shape[0]]
+        arm_delta = target_arm - current_arm
+        arm_u = 0.3 * arm_delta / max(self.dt, 1e-6)
+
+        for t in range(self.cfg.horizon):
+            seq[t, :BASE_DOFS] = base_u
+            seq[t, BASE_DOFS : BASE_DOFS + arm_u.shape[0]] = arm_u
+
+        seq = seq * np.asarray(self.active_ctrl_mask)
+        return jnp.asarray(seq, dtype=jnp.float32)
+
     def _interp_base_by_distance_np(
         self,
         base_path_array: jnp.ndarray,
@@ -422,6 +468,10 @@ class MPPI:
         base0 = np.asarray(base_path_array[idx])
         base1 = np.asarray(base_path_array[idx + 1])
         return (1.0 - alpha) * base0 + alpha * base1
+
+    def _wrap_angle(self, angle: float) -> float:
+        """Wrap angle to [-pi, pi]."""
+        return float(np.arctan2(np.sin(angle), np.cos(angle)))
 
     def _cumulative_distances(self, path_array: jnp.ndarray) -> jnp.ndarray:
         """
