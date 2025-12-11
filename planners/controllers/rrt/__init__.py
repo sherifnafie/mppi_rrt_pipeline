@@ -1,3 +1,3 @@
-from .dummy import DummyRRTStar
+from .informed_rrt_star import InformedRRTStar
 
-__all__ = ["DummyRRTStar"]
+__all__ = ["InformedRRTStar"]

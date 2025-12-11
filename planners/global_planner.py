@@ -1,5 +1,5 @@
 import numpy as np
-from planners.controllers.rrt import DummyRRTStar
+from planners.controllers.rrt import InformedRRTStar
 
 # Number of base DOFs (x, y, yaw)
 BASE_DOFS = 3
@@ -7,11 +7,8 @@ BASE_DOFS = 3
 
 class GlobalPlanner:
     """
-    Placeholder for global motion planner (RRT* will be implemented here).
-    Responsible for finding a collision-free path from start to goal.
-
-    The global planner operates only in base space (x, y, yaw) - the first 3 DOFs.
-    Arm configuration is handled by the local planner.
+    Global motion planner that finds a collision-free base path using Informed RRT*.
+    Operates only in base space (x, y, yaw); arm configuration is handled by the local planner.
     """
 
     def __init__(self, model, data):
@@ -24,7 +21,7 @@ class GlobalPlanner:
         """
         self.model = model
         self.data = data
-        self.rrt = DummyRRTStar()
+        self.rrt = InformedRRTStar(model)
 
     def plan(self, start_qpos, goal_qpos):
         """
@@ -42,7 +39,7 @@ class GlobalPlanner:
 
         print(f"[GlobalPlanner] Planning path in base space (x, y, yaw)")
 
-        path = self.rrt.plan(start_base, goal_base)
+        path = self.rrt.plan(start_base, goal_base, start_qpos=start_qpos, goal_qpos=goal_qpos)
 
         print(f"[GlobalPlanner] Generated path with {len(path)} waypoints")
         return path
