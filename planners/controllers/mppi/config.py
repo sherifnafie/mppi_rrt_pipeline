@@ -11,8 +11,8 @@ BASE_DOFS = 3
 
 @dataclass
 class MPPIConfig:
-    horizon: int = 20  # ~0.24s at dt=0.004; short enough for real-time, long enough to see obstacles
-    num_samples: int = 32  # more samples to cover a longer horizon
+    horizon: int = 64  # ~0.16s at dt=0.004; short enough for real-time, long enough to see obstacles
+    num_samples: int = 512  # more samples to cover a longer horizon
     temperature: float = 1.0  # soft-min weight temperature (lambda in MPPI literature)
     noise_sigma: Union[float, Sequence[float], np.ndarray] = field(
         default_factory=lambda: np.array([

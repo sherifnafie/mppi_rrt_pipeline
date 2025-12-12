@@ -1,5 +1,5 @@
 <mujoco model="simple_scene">
-    <include file="simple_robot.xml" />
+    <include file="simple_robot_mjx.xml" />
 
     <asset>
         <texture type="skybox" builtin="gradient" rgb1="0.35 0.45 0.55" rgb2="0 0 0" width="512" height="3072"/>
@@ -9,11 +9,12 @@
     </asset>
 
     <default>
-        <geom   type="cylinder"
-                size="0.2 0.1"          
-                rgba="0.3 0.6 0.9 1"    
-                density="1000"         
-                contype="3"            
+        <!-- Using capsule instead of cylinder for MJX GPU compatibility -->
+        <geom   type="capsule"
+                size="0.2 0.1"
+                rgba="0.3 0.6 0.9 1"
+                density="1000"
+                contype="3"
                 conaffinity="1" />
     </default>
 
@@ -40,10 +41,10 @@
         <geom name="wall_left"   type="box" pos="-6  0 0.5" size="0.1 6 0.5"/>
         <geom name="wall_right"  type="box" pos=" 6  0 0.5" size="0.1 6 0.5"/>
 
-        <geom name="cylinder_1"  pos="1.0 0.5 0.1"/>
-        <geom name="cylinder_2"  pos="-0.5 0.2 0.1"/>
-        <geom name="cylinder_3"  pos="2.0 0.5 0.1"/>
-        <geom name="cylinder_4"  pos="-1.0 -0.5 0.1"/>
+        <geom name="obstacle_1"  pos="1.0 0.5 0.1"/>
+        <geom name="obstacle_2"  pos="-0.5 0.2 0.1"/>
+        <geom name="obstacle_3"  pos="2.0 0.5 0.1"/>
+        <geom name="obstacle_4"  pos="-1.0 -0.5 0.1"/>
         
 
     </worldbody>

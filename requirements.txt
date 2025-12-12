@@ -1,5 +1,5 @@
 mujoco
 numpy
 pyyaml
-jax
+jax[cuda12]
 mujoco-mjx

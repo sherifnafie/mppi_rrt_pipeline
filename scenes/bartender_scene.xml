@@ -1,7 +1,7 @@
 <mujoco model="google_robot_bartender_scene">
   <!-- <option timestep="0.001"/>  -->
 
-  <include file="robot.xml"/>
+  <include file="robot_mjx.xml"/>
 
   <statistic center="0 0 1.1" extent="4"/>
 
@@ -56,9 +56,9 @@
     <body name="bar_structure" pos="1 0 0">
       
       <!-- CENTRAL PILLAR -->
-      <body name="center_pillar" pos="0 0 0">
+      <!-- <body name="center_pillar" pos="0 0 0">
         <geom type="cylinder" size="0.4 4" material="pillar_mat" mass="1000"/>
-      </body>
+      </body> -->
       
       <!-- === OBSTACLES === -->
       

@@ -18,57 +18,54 @@ def build_rollout_fn(
     active_ctrl_mask: jnp.ndarray,
     base_cost_weights: jnp.ndarray,
     ee_body_id: int,
+    backend: str | None = None,
 ):
     """
-    Returns a JIT + vmap-ed rollout evaluator:
-    - integrates controls on MJX
-    - accumulates base path tracking, arm pose, control effort, collision, spill, and terminal costs
+    Returns a JIT-compiled batched rollout evaluator using proper MJX patterns:
+    - Creates template data ONCE, then batches via tree operations
+    - Uses jax.lax.scan for efficient time stepping
+    - Vmaps over control sequences, not data creation
 
     Path tracking is performed in base space only (first BASE_DOFS).
     Arm pose cost incentivizes keeping the arm near a supplied target pose.
     """
     if mjx is None:
         raise RuntimeError("MJX not available; cannot build rollout fn. Upgrade mujoco for GPU MJX support.")
+
     horizon = cfg.horizon
+    num_samples = cfg.num_samples
     collision_penalty = jnp.asarray(cfg.collision_penalty, dtype=jnp.float32)
     control_penalty = jnp.asarray(cfg.control_penalty, dtype=jnp.float32)
     spill_penalty = jnp.asarray(cfg.spill_penalty, dtype=jnp.float32)
     terminal_weight = jnp.asarray(cfg.terminal_weight, dtype=jnp.float32)
     ee_id = ee_body_id if ee_body_id is not None else -1
 
+    # Create template data ONCE - will be batched at runtime
+    _template_data = mjx.make_data(mjx_model)
+
     def interpolate_base_by_distance(base_path: jnp.ndarray, path_distances: jnp.ndarray, s: jnp.ndarray) -> jnp.ndarray:
-        """
-        Interpolate along the base path using cumulative distance coordinates.
-        s is clamped into [0, total_length] before interpolation.
-        Returns base pose (x, y, yaw).
-        """
-        if base_path.shape[0] == 1:
-            return base_path[0]
-
-        total_length = path_distances[-1] if path_distances.shape[0] > 0 else jnp.array(0.0, dtype=jnp.float32)
+        """Interpolate along the base path using cumulative distance coordinates."""
+        total_length = path_distances[-1]
         s_clamped = jnp.clip(s, 0.0, total_length)
-
         idx = jnp.searchsorted(path_distances, s_clamped, side="right") - 1
         idx = jnp.clip(idx, 0, base_path.shape[0] - 2)
-
         s0 = path_distances[idx]
         s1 = path_distances[idx + 1]
-        denom = jnp.maximum(s1 - s0, 1e-6)
-        alpha = (s_clamped - s0) / denom
-
-        b0 = base_path[idx]
-        b1 = base_path[idx + 1]
-        return (1.0 - alpha) * b0 + alpha * b1
+        alpha = (s_clamped - s0) / jnp.maximum(s1 - s0, 1e-6)
+        return (1.0 - alpha) * base_path[idx] + alpha * base_path[idx + 1]
 
     def spill_cost(xmat_row: jnp.ndarray) -> jnp.ndarray:
         rot = xmat_row.reshape(3, 3)
-        up_world = rot[:, 2]
-        tilt = 1.0 - up_world[2]
-        return jnp.maximum(0.0, tilt)
+        return jnp.maximum(0.0, 1.0 - rot[2, 2])
 
-    def single_rollout(
+    # Pre-define batched forward (vmapped) so MJX sees per-sample data.
+    @jax.vmap
+    def _batched_forward(data):
+        return mjx.forward(mjx_model, data)
+
+    def batched_rollout(
         qpos0: jnp.ndarray,
-        u_seq: jnp.ndarray,
+        u_samples: jnp.ndarray,  # Shape: (num_samples, horizon, nu)
         base_path: jnp.ndarray,
         path_distances: jnp.ndarray,
         base_goal: jnp.ndarray,
@@ -76,54 +73,97 @@ def build_rollout_fn(
         desired_speed: jnp.ndarray,
         arm_target: jnp.ndarray,
         arm_weight: jnp.ndarray,
-    ) -> jnp.ndarray:
+        ) -> jnp.ndarray:
         """
-        Roll out one control sequence and accumulate costs.
-        Base tracking uses the base path, arm pose cost uses a supplied arm target.
+        Batched rollout using proper MJX patterns for GPU efficiency.
+        Uses lightweight kinematic integration (qpos += ctrl * dt) plus mjx.forward
+        for contacts, matching the CPU fallback behavior for speed.
+        Returns costs array of shape (num_samples,).
         """
-        d = mjx.make_data(mjx_model)
-        d = d.replace(qpos=qpos0, qvel=jnp.zeros_like(d.qvel))
-        s = s0
-        cost = 0.0
-        for _ in range(horizon):
-            ctrl = u_seq[0] * active_ctrl_mask
-            u_seq = jnp.roll(u_seq, -1, axis=0)
-            d = d.replace(ctrl=ctrl)
-            d = mjx.step(mjx_model, d)
+        n_samples = u_samples.shape[0]
+        nq = qpos0.shape[0]
+        nv = _template_data.qvel.shape[0]
 
-            # Base path tracking: only track first BASE_DOFS against base path
-            desired_base = interpolate_base_by_distance(base_path, path_distances, s)
-            current_base = d.qpos[:BASE_DOFS]
+        # Batch initial state: replicate qpos0 across all samples
+        batched_qpos = jnp.broadcast_to(qpos0, (n_samples, nq))
+        batched_qvel = jnp.zeros((n_samples, nv), dtype=jnp.float32)
+
+        # Create batched data by broadcasting template
+        batched_data = jax.tree_util.tree_map(
+            lambda x: jnp.broadcast_to(x, (n_samples,) + x.shape),
+            _template_data
+        ).replace(qpos=batched_qpos, qvel=batched_qvel)
+
+        # Initialize per-sample state
+        batched_s = jnp.full((n_samples,), s0, dtype=jnp.float32)
+        batched_cost = jnp.zeros((n_samples,), dtype=jnp.float32)
+
+        def step_fn(carry, t):
+            """Single time step across all samples in parallel."""
+            data, s_batch, cost_batch = carry
+
+            # Get controls for this timestep: (n_samples, nu)
+            ctrl_batch = u_samples[:, t, :] * active_ctrl_mask
+            # Simple kinematic integration to avoid full dynamics solve per sample.
+            new_qpos = data.qpos + ctrl_batch * dt
+            data = data.replace(ctrl=ctrl_batch, qpos=new_qpos, qvel=jnp.zeros_like(data.qvel))
+            data = _batched_forward(data)
+
+            # Vectorized cost computation (no vmap needed - pure array ops)
+            # Base path tracking - vectorized interpolation
+            total_length = path_distances[-1]
+            s_clamped = jnp.clip(s_batch, 0.0, total_length)
+            idx = jnp.searchsorted(path_distances, s_clamped, side="right") - 1
+            idx = jnp.clip(idx, 0, base_path.shape[0] - 2)
+            s0_interp = path_distances[idx]
+            s1_interp = path_distances[idx + 1]
+            alpha = (s_clamped - s0_interp) / jnp.maximum(s1_interp - s0_interp, 1e-6)
+            desired_base = (1.0 - alpha[:, None]) * base_path[idx] + alpha[:, None] * base_path[idx + 1]
+
+            current_base = data.qpos[:, :BASE_DOFS]
             base_err = (current_base - desired_base) * active_qpos_mask[:BASE_DOFS]
-            cost += jnp.dot(base_err * base_cost_weights, base_err)
+            base_cost = jnp.sum(base_err * base_cost_weights * base_err, axis=1)
 
-            # Arm pose cost: incentivize keeping arm near target
-            current_arm = d.qpos[BASE_DOFS:]
+            # Arm pose cost
+            current_arm = data.qpos[:, BASE_DOFS:]
             arm_err = current_arm - arm_target
-            cost += arm_weight * jnp.dot(arm_err, arm_err)
+            arm_cost = arm_weight * jnp.sum(arm_err * arm_err, axis=1)
 
-            # Control effort penalty
-            cost += control_penalty * jnp.dot(ctrl, ctrl)
+            # Control penalty
+            ctrl_cost = control_penalty * jnp.sum(ctrl_batch * ctrl_batch, axis=1)
 
-            # Penalties that do not terminate the rollout.
-            cost += collision_penalty * jnp.where(d.ncon > 0, 1.0, 0.0)
+            # Collision penalty
+            collision_cost = collision_penalty * jnp.where(data.ncon > 0, 1.0, 0.0)
+
+            step_cost = base_cost + arm_cost + ctrl_cost + collision_cost
+
+            # Spill cost if ee_id is valid
             if ee_id >= 0:
-                cost += spill_penalty * spill_cost(d.xmat[ee_id])
+                # Vectorized spill cost: get z-component of up vector
+                ee_xmat = data.xmat[:, ee_id, :].reshape(-1, 3, 3)
+                tilt = 1.0 - ee_xmat[:, 2, 2]
+                step_cost = step_cost + spill_penalty * jnp.maximum(0.0, tilt)
 
-            s = s + desired_speed * dt
+            cost_batch = cost_batch + step_cost
+            s_batch = s_batch + desired_speed * dt
 
-        # Terminal cost: base goal only (arm goal handled separately via arm_pose_cost)
-        final_base = d.qpos[:BASE_DOFS]
-        final_base_err = (final_base - base_goal) * active_qpos_mask[:BASE_DOFS]
-        cost += terminal_weight * jnp.dot(final_base_err, final_base_err)
-        return cost
+            return (data, s_batch, cost_batch), None
 
-    return jax.jit(
-        jax.vmap(
-            single_rollout,
-            in_axes=(None, 0, None, None, None, None, None, None, None),
+        # Run all timesteps using scan
+        (final_data, _, final_cost), _ = jax.lax.scan(
+            step_fn,
+            (batched_data, batched_s, batched_cost),
+            jnp.arange(horizon)
         )
-    )
+
+        # Terminal cost
+        final_base = final_data.qpos[:, :BASE_DOFS]
+        final_base_err = (final_base - base_goal) * active_qpos_mask[:BASE_DOFS]
+        terminal_cost = terminal_weight * jnp.sum(final_base_err * final_base_err, axis=1)
+
+        return final_cost + terminal_cost
+
+    return jax.jit(batched_rollout, backend=backend) if backend else jax.jit(batched_rollout)
 
 
 def build_rollout_fn_cpu(

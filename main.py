@@ -1,3 +1,7 @@
+# Prevent JAX from preallocating all GPU memory (helps avoid cuSolver errors)
+import os
+os.environ['XLA_PYTHON_CLIENT_PREALLOCATE'] = 'false'
+
 import mujoco
 import mujoco.viewer
 import glfw

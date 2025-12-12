@@ -11,20 +11,30 @@ from .config import MPPIConfig, PathInput, BASE_DOFS
 from .costs import build_rollout_fn, build_rollout_fn_cpu
 from .debug import DebugFlags, create_debug
 
+# Keep the soft-min reduction on-device to avoid GPU→CPU sync per step.
+@jax.jit
+def _softmin_control(costs: jnp.ndarray, u_samples: jnp.ndarray, ctrl_mask: jnp.ndarray, temperature: float):
+    best = jnp.min(costs)
+    weights = jnp.exp(-(costs - best) / temperature)
+    weights = weights / (jnp.sum(weights) + 1e-8)
+    u_seq = jnp.tensordot(weights, u_samples, axes=1)
+    u_seq = u_seq * ctrl_mask
+    return u_seq, weights
+
 
 # ============== MPPI DEBUG CONFIGURATION ==============
 # Edit these settings to control debug output and visualization.
 # Set DEBUG_ENABLED = False to disable all debugging.
 
-DEBUG_ENABLED = True
+DEBUG_ENABLED = False
 DEBUG_PRINT_EVERY = 10  # Print stats every N steps
 
 DEBUG_FLAGS = DebugFlags(
     frequency=True,      # Print control loop Hz
     costs=True,          # Print cost stats (min/max/mean)
     controls=False,      # Print base_u vs final_u comparison
-    rollouts=True,       # Enable in-sim trajectory visualization
-    verbose=True,        # Extra debug output (collision info, etc.)
+    rollouts=False,      # Heavy; leave off for performance unless needed
+    verbose=False,       # Extra debug output (collision info, etc.)
 )
 # ======================================================
 
@@ -108,21 +118,40 @@ class MPPI:
         self.path_distances: Optional[jnp.ndarray] = None
         self._was_near_goal = False
 
-        # Prefer MJX (GPU-capable); fall back to a slower CPU rollout if missing.
-        self._use_mjx = (mjx is not None) and hasattr(mjx, "make_model") and hasattr(mjx, "step")
+        # Prefer MJX (GPU-capable); fall back to a slower CPU rollout if missing or unsupported.
+        self._use_mjx = (mjx is not None) and hasattr(mjx, "put_model") and hasattr(mjx, "step")
         if self._use_mjx:
-            self.mjx_model = mjx.make_model(model)
-            # Compile rollout/cost evaluation once; used every control step.
-            self._rollout_fn = build_rollout_fn(
-                self.mjx_model,
-                self.cfg,
-                self.dt,
-                self.active_qpos_mask,
-                self.active_ctrl_mask,
-                self.base_cost_weights,
-                self.ee_body_id,
-            )
-            self._rollout_fn_cpu = None
+            try:
+                self.mjx_model = mjx.put_model(model)
+                gpu_available = any(d.platform == "gpu" for d in jax.devices())
+                rollout_backend = "gpu" if gpu_available else None
+                # Compile rollout/cost evaluation once; used every control step.
+                self._rollout_fn = build_rollout_fn(
+                    self.mjx_model,
+                    self.cfg,
+                    self.dt,
+                    self.active_qpos_mask,
+                    self.active_ctrl_mask,
+                    self.base_cost_weights,
+                    self.ee_body_id,
+                    backend=rollout_backend,
+                )
+                self._rollout_fn_cpu = None
+                print("[MPPI] Using MJX GPU backend for rollouts.")
+            except NotImplementedError as e:
+                print(f"[MPPI] MJX doesn't support this model ({e}); falling back to CPU rollout.")
+                self._use_mjx = False
+                self.mjx_model = None
+                self._rollout_fn = None
+                self._rollout_fn_cpu = build_rollout_fn_cpu(
+                    self.model,
+                    self.cfg,
+                    self.dt,
+                    self.active_qpos_mask,
+                    self.active_ctrl_mask,
+                    self.base_cost_weights,
+                    self.ee_body_id,
+                )
         else:
             print("[MPPI] MJX backend not available; falling back to CPU rollout (install mujoco>=3.1 for MJX).")
             self.mjx_model = None
@@ -234,8 +263,16 @@ class MPPI:
                 jnp.asarray(arm_target_np, dtype=jnp.float32),
                 jnp.asarray(arm_weight, dtype=jnp.float32),
             )
-            costs_np = np.asarray(costs)
-            u_samples_np = np.asarray(u_samples)
+            # Keep computation on-device; only copy small outputs back.
+            u_seq_jax, weights_jax = _softmin_control(costs, u_samples, self.active_ctrl_mask, float(self.cfg.temperature))
+            u0 = np.asarray(u_seq_jax[0])
+            if self.debug is not None:
+                costs_np = np.asarray(costs)
+                u_samples_np = np.asarray(u_samples)
+                weights_np = np.asarray(weights_jax)
+                u_seq_np = np.asarray(u_seq_jax)
+            else:
+                costs_np = u_samples_np = weights_np = u_seq_np = None
         else:
             costs_np = self._rollout_fn_cpu(
                 np.asarray(qpos0, dtype=float),
@@ -249,12 +286,11 @@ class MPPI:
                 float(arm_weight),
             )
             u_samples_np = np.asarray(u_samples)
-
-        best = float(np.min(costs_np))
-        weights = np.exp(-(costs_np - best) / self.cfg.temperature)
-        weights = weights / (np.sum(weights) + 1e-8)
-        u_seq = np.tensordot(weights, u_samples_np, axes=1)
-        u0 = u_seq[0] * np.asarray(self.active_ctrl_mask)
+            best = float(np.min(costs_np))
+            weights_np = np.exp(-(costs_np - best) / self.cfg.temperature)
+            weights_np = weights_np / (np.sum(weights_np) + 1e-8)
+            u_seq_np = np.tensordot(weights_np, u_samples_np, axes=1)
+            u0 = u_seq_np[0] * np.asarray(self.active_ctrl_mask)
 
         # Record debug data if debug instance is attached
         if self.debug is not None:
@@ -263,8 +299,8 @@ class MPPI:
                 base_seq=np.asarray(base_seq),
                 u_samples=u_samples_np,
                 costs=costs_np,
-                weights=weights,
-                final_u_seq=u_seq,
+                weights=weights_np,
+                final_u_seq=u_seq_np,
                 u0=u0,
                 path_distance=path_distance,
                 desired_speed=self.desired_speed,
