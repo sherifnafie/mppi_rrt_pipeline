@@ -4,6 +4,7 @@ goals:
   #   <scene_name.xml>:
   #     <goal_name>:
   #       qpos: [...]
+  #       wait_for_arm: true  # Optional, defaults to true. If false, goal is reached when base arrives.
   #
   # qpos layout (nq = 12):
   # [base_x, base_y, base_theta, joint_torso, joint_shoulder, joint_bicep,
@@ -11,8 +12,20 @@ goals:
   #  joint_finger_right, joint_finger_left]
 
   bartender_scene.xml:
-    serving_position:
+    serving_position1:
       qpos: [1.93336488,-1.50221417,-1.88208571, -0.6064 , 0.6688, -1.8964, -1.2616, 2.3944, 0.3043, 0.1528, 0.0, 0.0]
+      wait_for_arm: true
+    serving_position2:
+      qpos: [0.363680802, 1.24437440, -55.1901713, -0.168401035, 0.668798231,
+             0.0599994870, 0.636399802, 0.525600099, 0.310673849, -0.372819095,
+             0.00999999901, 0.0100000666]
+      wait_for_arm: true
+
+    serving_position3:
+      qpos: [-1.62019804e+00,-1.70317006e+00, 5.37544186e-01, 4.44100231e-06,
+              -1.75812540e-03, 7.97923637e-07, 1.55157727e+00, 6.85628983e-08,
+              -2.63135882e-03, 2.73475597e-07, 1.00000596e-02, 1.00000712e-02]
+      wait_for_arm: true
 
   simple_scene.xml:
     serving_position:

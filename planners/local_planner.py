@@ -90,6 +90,45 @@ class LocalPlanner:
         distance = np.linalg.norm(target_base - current_base)
         return distance < threshold
 
+    def is_goal_reached(self, current_state, goal_qpos, wait_for_arm=True,
+                        base_pos_threshold=0.1, base_yaw_threshold=0.15,
+                        arm_threshold=0.1):
+        """
+        Check if robot has reached a goal (full pose check).
+
+        Args:
+            current_state: dict with 'qpos' key
+            goal_qpos: Full goal configuration array
+            wait_for_arm: If True, also check arm joint convergence
+            base_pos_threshold: Position tolerance (x,y) in meters
+            base_yaw_threshold: Yaw tolerance in radians
+            arm_threshold: Joint angle tolerance in radians
+
+        Returns:
+            bool: True if goal is reached
+        """
+        current_qpos = np.array(current_state['qpos'])
+        goal_qpos = np.array(goal_qpos)
+
+        # Check base position (x, y)
+        base_dist = np.linalg.norm(current_qpos[:2] - goal_qpos[:2])
+        if base_dist > base_pos_threshold:
+            return False
+
+        # Check base orientation (yaw) - handle angle wrap
+        yaw_diff = current_qpos[2] - goal_qpos[2]
+        yaw_diff = (yaw_diff + np.pi) % (2 * np.pi) - np.pi  # Wrap to [-pi, pi]
+        if abs(yaw_diff) > base_yaw_threshold:
+            return False
+
+        # Check arm joints if required
+        if wait_for_arm and len(goal_qpos) > BASE_DOFS and len(current_qpos) > BASE_DOFS:
+            arm_diff = np.abs(current_qpos[BASE_DOFS:] - goal_qpos[BASE_DOFS:])
+            if np.max(arm_diff) > arm_threshold:
+                return False
+
+        return True
+
     def _goal_from_path(self, path):
         """Extract the base goal (x, y, yaw) from the path's last waypoint."""
         if not path:
