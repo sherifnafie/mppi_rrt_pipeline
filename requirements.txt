@@ -3,3 +3,5 @@ numpy
 pyyaml
 jax
 mujoco-mjx
+imageio
+imageio-ffmpeg

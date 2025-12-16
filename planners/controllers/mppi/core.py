@@ -16,7 +16,7 @@ from .debug import DebugFlags, create_debug
 # Edit these settings to control debug output and visualization.
 # Set DEBUG_ENABLED = False to disable all debugging.
 
-DEBUG_ENABLED = True
+DEBUG_ENABLED = False
 DEBUG_PRINT_EVERY = 10  # Print stats every N steps
 
 DEBUG_FLAGS = DebugFlags(
