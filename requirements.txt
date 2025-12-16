@@ -3,3 +3,5 @@ numpy
 pyyaml
 jax[cuda12]
 mujoco-mjx
+imageio
+imageio-ffmpeg

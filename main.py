@@ -32,7 +32,7 @@ def handle_key(key):
 
 with mujoco.viewer.launch_passive(model, data, key_callback=handle_key) as viewer:
     visualizer.attach(viewer)
-    controller.plan_to_goal("serving_position")
+    controller.plan_to_goals(["serving_position3", "serving_position2", "serving_position1"])
 
     # Get MPPI debug instance (if enabled in planners/controllers/mppi/core.py)
     mppi_debug = getattr(controller.local_planner.mppi, 'debug', None)

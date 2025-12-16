@@ -1,5 +1,6 @@
 import yaml
 import numpy as np
+from typing import List
 from planners.global_planner import GlobalPlanner
 from planners.local_planner import LocalPlanner
 
@@ -28,6 +29,11 @@ class BartenderController:
 
         self.current_path = None
         self.visualizer = None
+
+        # Sequential goals state
+        self.goal_sequence: List[str] = []
+        self.current_goal_index: int = 0
+        self.sequence_active: bool = False
 
     def _load_goals(self, config_path, scene_name):
         """Load goal configurations from file for the specified scene."""
@@ -74,6 +80,59 @@ class BartenderController:
         if self.visualizer:
             self.visualizer.visualize_path(self.current_path, 0)
 
+    def plan_to_goals(self, goal_names: List[str]):
+        """
+        Plan and execute a sequence of goals.
+
+        Args:
+            goal_names: List of goal names to visit in order
+        """
+        if not goal_names:
+            print("[Controller] Empty goal sequence")
+            return
+
+        # Validate all goals exist
+        for name in goal_names:
+            if name not in self.goals:
+                raise ValueError(f"Goal '{name}' not found. Available: {list(self.goals.keys())}")
+
+        self.goal_sequence = goal_names
+        self.current_goal_index = 0
+        self.sequence_active = True
+        print(f"[Controller] Starting goal sequence: {goal_names}")
+        self._plan_to_current_goal()
+
+    def _plan_to_current_goal(self):
+        """Plan to the current goal in the sequence."""
+        if self.current_goal_index >= len(self.goal_sequence):
+            self.sequence_active = False
+            print("[Controller] All goals in sequence completed!")
+            return False
+
+        goal_name = self.goal_sequence[self.current_goal_index]
+        print(f"[Controller] Goal {self.current_goal_index + 1}/{len(self.goal_sequence)}: '{goal_name}'")
+        self.plan_to_goal(goal_name)
+        return True
+
+    def _check_and_advance_goal(self, current_state):
+        """Check if current goal is reached and advance to next if so."""
+        if not self.sequence_active:
+            return False
+
+        goal_name = self.goal_sequence[self.current_goal_index]
+        goal_config = self.goals[goal_name]
+        goal_qpos = np.array(goal_config["qpos"], dtype=float)
+        wait_for_arm = goal_config.get("wait_for_arm", True)  # Default: wait for arm
+
+        if self.local_planner.is_goal_reached(current_state, goal_qpos,
+                                               wait_for_arm=wait_for_arm):
+            print(f"[Controller] Goal '{goal_name}' reached!")
+            self.current_goal_index += 1
+            self._plan_to_current_goal()
+            return True
+
+        return False
+
     def execute_step(self):
         """
         Execute one step of the control loop.
@@ -83,6 +142,11 @@ class BartenderController:
             return None
 
         current_state = self._get_current_state()
+
+        # Check if current goal reached and advance to next
+        if self.sequence_active:
+            self._check_and_advance_goal(current_state)
+
         control = self.local_planner.compute_control(current_state, self.current_path)
 
         if control is not None:
