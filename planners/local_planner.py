@@ -11,13 +11,16 @@ class LocalPlanner:
     global path while accounting for collisions and waypoint timing.
     """
 
-    def __init__(self, model, data):
+    def __init__(self, model, data, control_every_n_steps: int = 1):
         """
         Initialize the local planner.
 
         Args:
             model: MuJoCo model
             data: MuJoCo data
+            control_every_n_steps: Number of simulation steps between control updates.
+                MPPI rollouts will use dt = control_every_n_steps * model.opt.timestep
+                to match the actual control frequency.
         """
         self.model = model
         self.data = data
@@ -26,8 +29,9 @@ class LocalPlanner:
         self.path_length = 0.0
         self.path_distances = np.zeros((0,), dtype=float)
         self.path_index = 0
-        self.dt = model.opt.timestep
-        self.mppi = MPPI(model)
+        self.control_every_n_steps = control_every_n_steps
+        self.dt = model.opt.timestep * control_every_n_steps
+        self.mppi = MPPI(model, control_every_n_steps=control_every_n_steps)
         self.goal_qpos = None
 
     def set_path(self, path, goal_qpos=None):

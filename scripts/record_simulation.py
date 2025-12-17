@@ -307,11 +307,20 @@ def run_simulation(
     # Start goal sequence
     controller.plan_to_goals(goal_names)
 
-    # Recording state
-    frames = []
+    # Recording state - stream frames directly to disk to avoid memory accumulation
     frame_interval = 1.0 / fps
     next_frame_time = 0.0
     goals_completed = 0
+    frame_count = 0
+
+    # Create video writer (streams frames to disk instead of buffering in memory)
+    writer = imageio.get_writer(
+        output_path,
+        fps=fps,
+        codec='libx264',
+        quality=8,
+        output_params=['-pix_fmt', 'yuv420p'],
+    )
 
     # Timing
     start_wall_time = time.time()
@@ -331,94 +340,97 @@ def run_simulation(
     step_count = 0
     last_goal_index = 0
     last_progress_update = 0
+    interrupted = False
 
-    while True:
-        sim_time = data.time
-        elapsed_wall = time.time() - start_wall_time
+    try:
+        while True:
+            sim_time = data.time
+            elapsed_wall = time.time() - start_wall_time
 
-        # Update progress bars (every 0.1s of wall time)
-        if verbose and elapsed_wall - last_progress_update >= 0.1:
-            print_progress(
-                goal_current=controller.current_goal_index,
-                goal_total=len(goal_names),
-                elapsed_wall=elapsed_wall,
-                timeout_sec=timeout_sec,
-                sim_time=sim_time,
-            )
-            last_progress_update = elapsed_wall
+            # Update progress bars (every 0.1s of wall time)
+            if verbose and elapsed_wall - last_progress_update >= 0.1:
+                print_progress(
+                    goal_current=controller.current_goal_index,
+                    goal_total=len(goal_names),
+                    elapsed_wall=elapsed_wall,
+                    timeout_sec=timeout_sec,
+                    sim_time=sim_time,
+                )
+                last_progress_update = elapsed_wall
 
-        # Check termination conditions
-        if not controller.sequence_active:
-            if verbose:
-                # Final progress update
-                print_progress(len(goal_names), len(goal_names), elapsed_wall, timeout_sec, sim_time)
-                print(f"\n[Recorder] All goals completed at sim_t={sim_time:.2f}s (wall={elapsed_wall:.1f}s)")
-            break
+            # Check termination conditions
+            if not controller.sequence_active:
+                if verbose:
+                    # Final progress update
+                    print_progress(len(goal_names), len(goal_names), elapsed_wall, timeout_sec, sim_time)
+                    print(f"\n[Recorder] All goals completed at sim_t={sim_time:.2f}s (wall={elapsed_wall:.1f}s)")
+                break
 
-        if elapsed_wall >= timeout_sec:
-            if verbose:
-                print(f"\n[Recorder] Timeout reached: wall={elapsed_wall:.1f}s, sim_t={sim_time:.2f}s")
-            break
+            if elapsed_wall >= timeout_sec:
+                if verbose:
+                    print(f"\n[Recorder] Timeout reached: wall={elapsed_wall:.1f}s, sim_t={sim_time:.2f}s")
+                break
 
-        # Track goal progress (for logging goal completions)
-        if controller.current_goal_index != last_goal_index:
-            goals_completed = controller.current_goal_index
-            last_goal_index = controller.current_goal_index
+            # Track goal progress (for logging goal completions)
+            if controller.current_goal_index != last_goal_index:
+                goals_completed = controller.current_goal_index
+                last_goal_index = controller.current_goal_index
 
-        # Execute control step
-        controller.execute_step()
-        mujoco.mj_step(model, data)
-        step_count += 1
+            # Execute control step
+            controller.execute_step()
+            mujoco.mj_step(model, data)
+            step_count += 1
 
-        # Record frame at appropriate intervals (based on sim time for realtime playback)
-        if sim_time >= next_frame_time:
+            # Record frame at appropriate intervals (based on sim time for realtime playback)
+            if sim_time >= next_frame_time:
+                if multi_cam:
+                    frame = multi_renderer.render_grid(data, scene_option)
+                else:
+                    frame = render_frame(renderer, data, scene_option, camera_id, ghost_renderer)
+                writer.append_data(frame)
+                frame_count += 1
+                next_frame_time += frame_interval
+
+        # Capture final frame (only on normal completion)
+        if frame_count > 0:
             if multi_cam:
                 frame = multi_renderer.render_grid(data, scene_option)
             else:
                 frame = render_frame(renderer, data, scene_option, camera_id, ghost_renderer)
-            frames.append(frame.copy())
-            next_frame_time += frame_interval
+            writer.append_data(frame)
+            frame_count += 1
 
-    # Capture final frame
-    if frames:
-        if multi_cam:
-            frame = multi_renderer.render_grid(data, scene_option)
-        else:
-            frame = render_frame(renderer, data, scene_option, camera_id, ghost_renderer)
-        frames.append(frame.copy())
+    except KeyboardInterrupt:
+        interrupted = True
+        if verbose:
+            print(f"\n[Recorder] Interrupted! Saving partial video...")
 
-    end_wall_time = time.time()
-    final_sim_time = data.time
+    finally:
+        # Always finalize video file to save recorded frames
+        end_wall_time = time.time()
+        final_sim_time = data.time
+        writer.close()
 
-    # Save video
     if verbose:
-        print(f"\n[Recorder] Saving {len(frames)} frames to {output_path}...")
-
-    # Use imageio to write MP4
-    imageio.mimwrite(
-        output_path,
-        frames,
-        fps=fps,
-        codec='libx264',
-        quality=8,  # 0-10, higher is better
-        output_params=['-pix_fmt', 'yuv420p'],  # Compatibility
-    )
+        print(f"[Recorder] Saved {frame_count} frames to {output_path}")
 
     # Statistics
     stats = {
-        'frames': len(frames),
+        'frames': frame_count,
         'sim_time': final_sim_time,
         'wall_time': end_wall_time - start_wall_time,
         'steps': step_count,
         'goals_total': len(goal_names),
         'goals_completed': goals_completed if controller.sequence_active else len(goal_names),
-        'completed': not controller.sequence_active,
+        'completed': not controller.sequence_active and not interrupted,
+        'interrupted': interrupted,
         'output_path': output_path,
-        'video_duration': len(frames) / fps,
+        'video_duration': frame_count / fps,
     }
 
     if verbose:
-        print(f"\n[Recorder] Recording complete!")
+        status = "Recording interrupted (partial video saved)" if interrupted else "Recording complete!"
+        print(f"\n[Recorder] {status}")
         print(f"[Recorder]   Video duration: {stats['video_duration']:.1f}s")
         print(f"[Recorder]   Sim time: {stats['sim_time']:.2f}s")
         print(f"[Recorder]   Wall time: {stats['wall_time']:.1f}s")
@@ -526,10 +538,13 @@ Examples:
         # Exit with appropriate code
         if stats['completed']:
             sys.exit(0)
+        elif stats['interrupted']:
+            sys.exit(130)  # Interrupted by user (video saved)
         else:
             sys.exit(2)  # Timeout reached
 
     except KeyboardInterrupt:
+        # This only triggers if interrupted before run_simulation starts
         print("\n[Recorder] Interrupted by user")
         sys.exit(130)
     except Exception as e:

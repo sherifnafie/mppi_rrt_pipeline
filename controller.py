@@ -9,7 +9,8 @@ class BartenderController:
     Main controller that coordinates global and local planning.
     """
 
-    def __init__(self, model, data, scene_name, goal_config_path="config/goals.yaml"):
+    def __init__(self, model, data, scene_name, goal_config_path="config/goals.yaml",
+                 control_every_n_steps: int = 1):
         """
         Initialize the bartender controller.
 
@@ -18,14 +19,18 @@ class BartenderController:
             data: MuJoCo data
             scene_name: Name of the scene (e.g., "bartender_scene.xml")
             goal_config_path: Path to goal configuration file
+            control_every_n_steps: Number of simulation steps between control updates.
+                This is passed to the local planner so MPPI rollouts use the correct
+                effective timestep (dt = control_every_n_steps * model.opt.timestep).
         """
         self.model = model
         self.data = data
         self.scene_name = scene_name
+        self.control_every_n_steps = control_every_n_steps
 
         self.goals = self._load_goals(goal_config_path, scene_name)
         self.global_planner = GlobalPlanner(model, data)
-        self.local_planner = LocalPlanner(model, data)
+        self.local_planner = LocalPlanner(model, data, control_every_n_steps=control_every_n_steps)
 
         self.current_path = None
         self.visualizer = None
@@ -184,12 +189,37 @@ class BartenderController:
         ctrl[:base_len] = control[:base_len]
 
         # Arm actuators (position control): send position targets (current + delta)
-        # MPPI outputs velocity (rad/s), so multiply by dt to get position delta
+        # MPPI outputs velocity (rad/s), so multiply by control_dt to get position delta.
+        # control_dt = N * simulation_timestep, where N = control_every_n_steps.
         pos_ctrl_len = min(self.model.nu - 3, control.shape[0] - base_len)
         if pos_ctrl_len > 0:
             current_qpos = self.data.qpos[3 : 3 + pos_ctrl_len]
             arm_velocity = control[base_len : base_len + pos_ctrl_len]
-            ctrl[3 : 3 + pos_ctrl_len] = current_qpos + arm_velocity * self.model.opt.timestep
+            control_dt = self.model.opt.timestep * self.control_every_n_steps
+
+            # Damping compensation: position actuators with high joint damping have
+            # first-order lag with time constant tau = damping/kp. The actual position
+            # change is: actual = commanded * (1 - exp(-dt/tau)).
+            # To achieve the intended position change, we scale up the command:
+            # commanded = intended / (1 - exp(-dt/tau))
+            # We compute this per-actuator using the model's damping and actuator gains.
+            arm_actuator_ids = np.arange(base_len, base_len + pos_ctrl_len)
+            position_delta = arm_velocity * control_dt
+
+            for i, act_id in enumerate(arm_actuator_ids):
+                # Get the joint this actuator controls
+                jnt_id = self.model.actuator_trnid[act_id, 0]
+                damping = self.model.dof_damping[jnt_id]
+                kp = self.model.actuator_gainprm[act_id, 0]  # kp is first gain param for position actuator
+
+                if kp > 0 and damping > 0:
+                    tau = damping / kp  # time constant
+                    # Compensation factor: 1 / (1 - exp(-dt/tau))
+                    exp_factor = np.exp(-control_dt / tau)
+                    compensation = 1.0 / max(1.0 - exp_factor, 0.01)  # Clamp to avoid division issues
+                    position_delta[i] *= compensation
+
+            ctrl[3 : 3 + pos_ctrl_len] = current_qpos + position_delta
 
         # Clip to actuator ctrl ranges
         low = self.model.actuator_ctrlrange[:, 0]

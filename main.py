@@ -22,7 +22,8 @@ data  = mujoco.MjData(model)
 # Lower = more responsive but slower sim; Higher = faster sim but less responsive
 CONTROL_EVERY_N_STEPS = 10
 
-controller = BartenderController(model, data, model_name)
+controller = BartenderController(model, data, model_name,
+                                 control_every_n_steps=CONTROL_EVERY_N_STEPS)
 visualizer = WaypointVisualizer(controller.goals, model)
 controller.visualizer = visualizer
 sim_speed_overlay = RealTimeRateOverlay(label="Sim Hz")
@@ -38,7 +39,7 @@ def handle_key(key):
 
 with mujoco.viewer.launch_passive(model, data, key_callback=handle_key) as viewer:
     visualizer.attach(viewer)
-    controller.plan_to_goals(["serving_position1", "serving_position2", "serving_position3"])
+    controller.plan_to_goals(["serving_position2", "serving_position1", "serving_position3"])
 
     # Get MPPI debug instance (if enabled in planners/controllers/mppi/core.py)
     mppi_debug = getattr(controller.local_planner.mppi, 'debug', None)

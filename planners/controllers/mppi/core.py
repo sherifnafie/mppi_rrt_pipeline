@@ -57,10 +57,14 @@ class MPPI:
         model: mujoco.MjModel,
         config: Optional[MPPIConfig] = None,
         seed: int = 0,
+        control_every_n_steps: int = 1,
     ):
         self.model = model
         self.cfg = config or MPPIConfig()
-        self.dt = float(model.opt.timestep)
+        # Use effective control dt: if control is applied every N simulation steps,
+        # the MPPI rollouts should use dt = N * simulation_timestep to match reality.
+        self.dt = float(model.opt.timestep) * control_every_n_steps
+        self.control_every_n_steps = control_every_n_steps
         self.nq = model.nq
         self.nu = model.nu
         self.rng = jax.random.PRNGKey(seed)
@@ -232,20 +236,34 @@ class MPPI:
         if near_goal and self.cfg.near_goal_arm_weight is not None:
             arm_weight = float(self.cfg.near_goal_arm_weight)
 
-        # Near goal: slow down desired speed, but keep tracking from current path position
-        # (Using path_length would make all reference positions identical = zero nominal control!)
-        path_distance_eff = path_distance  # Always use actual path distance
-        desired_speed_eff = self.cfg.near_goal_base_speed if near_goal else self.cfg.desired_speed
+        # Generate nominal control sequence - different strategies for path-following vs goal-seeking
+        if near_goal:
+            # Near goal: switch to direct goal-seeking mode
+            # Use _goal_seek_sequence which drives directly toward the goal pose
+            base_seq = self._goal_seek_sequence(qpos0, base_goal, arm_target_np)
+            desired_speed_eff = self.cfg.near_goal_base_speed
+            # Use path_length as effective distance so rollout cost tracks against goal position
+            path_distance_eff = self.path_length
+        else:
+            # Normal mode: follow the path using distance-parameterized tracking
+            path_distance_eff = path_distance
+            desired_speed_eff = self.cfg.desired_speed
+            base_seq = self._nominal_sequence(
+                qpos0, base_path_array, path_distances, path_distance_eff, arm_target_np,
+                desired_speed=desired_speed_eff
+            )
 
-        # Use same nominal sequence generation for both modes - just with different parameters
-        base_seq = self._nominal_sequence(
-            qpos0, base_path_array, path_distances, path_distance_eff, arm_target_np,
-            desired_speed=desired_speed_eff
-        )
-
+        # Generate noise with separate scaling for base and arm when near_goal
         self.rng, sub = jax.random.split(self.rng)
         noise = jax.random.normal(sub, (self.cfg.num_samples, self.cfg.horizon, self.nu))
-        noise_sigma = self.noise_sigma * (self.cfg.near_goal_noise_scale if near_goal else 1.0)
+        if near_goal:
+            # Near goal: lower base noise for precision, but higher arm noise to explore arm motions
+            noise_scale = np.ones(self.nu, dtype=np.float32)
+            noise_scale[:BASE_DOFS] = self.cfg.near_goal_noise_scale
+            noise_scale[BASE_DOFS:] = self.cfg.near_goal_arm_noise_scale
+            noise_sigma = self.noise_sigma * noise_scale
+        else:
+            noise_sigma = self.noise_sigma
         noise = noise * noise_sigma
         noise = noise * self.active_ctrl_mask
         u_samples = base_seq[None, :, :] + noise
@@ -452,32 +470,53 @@ class MPPI:
         arm_target: np.ndarray,
     ) -> jnp.ndarray:
         """
-        Generate a nominal control sequence that directly drives the base toward the goal pose
-        with capped velocities, while arms drift toward the provided target.
+        Generate a nominal control sequence that directly drives toward the goal pose.
+
+        Unlike _nominal_sequence which follows a path, this creates velocities that
+        point directly at the goal with smooth deceleration as the robot approaches.
+        Used when near_goal=True to enable precise final positioning.
+
+        Base: velocity towards goal, capped and tapering to zero as we approach.
+        Arm: velocity towards target pose, controlled by near_goal_arm_speed_factor.
         """
-        seq = np.zeros((self.cfg.horizon, self.nu), dtype=float)
+        horizon = self.cfg.horizon
+        seq = np.zeros((horizon, self.nu), dtype=float)
+
         current_base = qpos0[:BASE_DOFS]
         goal_base = np.asarray(base_goal, dtype=float)
-        delta = goal_base - current_base
-        delta[2] = self._wrap_angle(delta[2]) if hasattr(self, "_wrap_angle") else delta[2]
+        base_delta = goal_base - current_base
+        base_delta[2] = self._wrap_angle(base_delta[2])
 
-        # Cap base velocities
-        vx = np.clip(delta[0] / max(self.dt, 1e-6), -self.cfg.near_goal_base_speed, self.cfg.near_goal_base_speed)
-        vy = np.clip(delta[1] / max(self.dt, 1e-6), -self.cfg.near_goal_base_speed, self.cfg.near_goal_base_speed)
-        wz = np.clip(delta[2] / max(self.dt, 1e-6), -self.cfg.near_goal_yaw_speed, self.cfg.near_goal_yaw_speed)
-
-        base_u = np.array([vx, vy, wz], dtype=float)
-
-        # Arm drift toward target (gentle)
         current_arm = qpos0[BASE_DOFS:]
         target_arm = np.asarray(arm_target, dtype=float)
         if target_arm.shape[0] != current_arm.shape[0]:
             target_arm = np.pad(target_arm, (0, max(0, current_arm.shape[0] - target_arm.shape[0])))[: current_arm.shape[0]]
         arm_delta = target_arm - current_arm
-        arm_u = 0.3 * arm_delta / max(self.dt, 1e-6)
 
-        for t in range(self.cfg.horizon):
-            seq[t, :BASE_DOFS] = base_u
+        # Compute time-varying nominal trajectory that smoothly approaches the goal
+        for t in range(horizon):
+            # Progress through horizon (0 to 1)
+            progress = t / max(horizon - 1, 1)
+
+            # Base: compute remaining delta at this timestep assuming we've been moving
+            # Use exponential approach for smooth deceleration
+            remaining_factor = (1.0 - progress) ** 0.5  # Square root for gentler deceleration
+            effective_base_delta = base_delta * remaining_factor
+
+            # Base velocities with caps
+            vx = np.clip(effective_base_delta[0] / max(self.dt, 1e-6),
+                        -self.cfg.near_goal_base_speed, self.cfg.near_goal_base_speed)
+            vy = np.clip(effective_base_delta[1] / max(self.dt, 1e-6),
+                        -self.cfg.near_goal_base_speed, self.cfg.near_goal_base_speed)
+            wz = np.clip(effective_base_delta[2] / max(self.dt, 1e-6),
+                        -self.cfg.near_goal_yaw_speed, self.cfg.near_goal_yaw_speed)
+
+            seq[t, :BASE_DOFS] = [vx, vy, wz]
+
+            # Arm: proportional control towards target
+            # near_goal_arm_speed_factor acts as a P-gain (units: 1/s)
+            # With factor=2.0 and 1 rad error → 2 rad/s velocity (strong signal above noise)
+            arm_u = arm_delta * self.cfg.near_goal_arm_speed_factor
             seq[t, BASE_DOFS : BASE_DOFS + arm_u.shape[0]] = arm_u
 
         seq = seq * np.asarray(self.active_ctrl_mask)

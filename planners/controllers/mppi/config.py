@@ -11,23 +11,23 @@ BASE_DOFS = 3
 
 @dataclass
 class MPPIConfig:
-    horizon: int = 96
-    num_samples: int = 256
+    horizon: int = 192
+    num_samples: int = 128
     temperature: float = 2.0
     noise_sigma: Union[float, Sequence[float], np.ndarray] = field(
         default_factory=lambda: np.array([
             0.25,  # base x vel noise (m/s)   (<< 1.0 to avoid clipping)
             0.25,  # base y vel noise (m/s)
             0.50,  # base yaw vel noise (rad/s)
-            0.05,  # arm joint noise (rad) - repeated to pad to nu
-            0.05,
-            0.05,
-            0.03,
-            0.03,
-            0.03,
-            0.03,
-            0.03,
-            0.03,
+            0.15,  # arm joint noise (rad) - repeated to pad to nu
+            0.15,
+            0.15,
+            0.1,
+            0.1,
+            0.1,
+            0.1,
+            0.1,
+            0.1,
         ])
     )
 
@@ -52,11 +52,13 @@ class MPPIConfig:
     # If None, MPPI will try to read a tucked pose from the model's custom numeric (tucked_arm_pose).
     # This is the desired arm joint positions (for DOFs >= BASE_DOFS)
     tucked_arm_pose: Optional[Sequence[float]] = None
-    arm_pose_weight: float = 0.05  # weight for arm pose cost (keep tucked without fighting base tracking)
+    arm_pose_weight: float = 0.15  # weight for arm pose cost (keep tucked without fighting base tracking)
 
-    # Near-goal behavior: scale noise down and bias arm towards goal pose
+    # Near-goal behavior: switch from path-tracking to direct goal-seeking
     near_goal_distance: float = 0.25  # meters of remaining path distance to treat as near-goal
-    near_goal_noise_scale: float = 0.25  # multiply noise_sigma by this when near-goal
-    near_goal_arm_weight: Optional[float] = 0.15  # if set, overrides arm_pose_weight when near-goal
-    near_goal_base_speed: float = 0.3  # m/s cap for base XY when near-goal
-    near_goal_yaw_speed: float = 0.8  # rad/s cap for base yaw when near-goal
+    near_goal_noise_scale: float = 0.5  # multiply base noise_sigma by this when near-goal
+    near_goal_arm_noise_scale: float = 0.5  # multiply arm noise_sigma by this when near-goal (lower since nominal is now strong)
+    near_goal_arm_weight: Optional[float] = 2.0  # cost weight for arm pose error when near-goal (higher to prioritize arm positioning)
+    near_goal_base_speed: float = 0.3  # m/s cap for base XY velocity when near-goal
+    near_goal_yaw_speed: float = 0.8  # rad/s cap for base yaw velocity when near-goal
+    near_goal_arm_speed_factor: float = 2.0  # proportional gain for arm velocity (rad/s per rad error). Higher = faster arm motion.
