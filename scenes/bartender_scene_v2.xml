@@ -1,7 +1,7 @@
 <mujoco model="google_robot_bartender_scene">
   <!-- <option timestep="0.001"/>  -->
 
-  <include file="robot.xml"/>
+  <include file="robot_mjx.xml"/>
 
   <statistic center="0 0 1.1" extent="4"/>
 
@@ -56,9 +56,7 @@
     <body name="bar_structure" pos="1 0 0">
       
       <!-- CENTRAL PILLAR -->
-      <body name="center_pillar" pos="0 0 0">
-        <geom type="cylinder" size="0.4 4" material="pillar_mat" mass="1000"/>
-      </body>
+
       
       <!-- === OBSTACLES === -->
       
@@ -128,40 +126,6 @@
 
     <!-- === RESTAURANT EXPANSION (TABLES) === -->
     
-    <!-- Table 1: Center Right -->
-    <body name="table_1" pos="4.5 0 0">
-      <geom type="cylinder" size="0.3 0.02" material="metal_mat" pos="0 0 0.02" mass="20"/>
-      <geom type="cylinder" size="0.04 0.5" material="metal_mat" pos="0 0 0.52" mass="5"/>
-      <geom type="cylinder" size="0.45 0.03" material="bar_base_mat" pos="0 0 1.03" mass="10"/>
-    </body>
-
-    <!-- Table 2: Top Right (Aligned with Rear Bar Stools) -->
-    <body name="table_2" pos="4.5 2.5 0">
-      <geom type="cylinder" size="0.3 0.02" material="metal_mat" pos="0 0 0.02" mass="20"/>
-      <geom type="cylinder" size="0.04 0.5" material="metal_mat" pos="0 0 0.52" mass="5"/>
-      <geom type="cylinder" size="0.45 0.03" material="bar_base_mat" pos="0 0 1.03" mass="10"/>
-    </body>
-
-    <!-- Table 3: Bottom Right (Aligned with Front Bar Stools) -->
-    <body name="table_3" pos="4.5 -2.5 0">
-      <geom type="cylinder" size="0.3 0.02" material="metal_mat" pos="0 0 0.02" mass="20"/>
-      <geom type="cylinder" size="0.04 0.5" material="metal_mat" pos="0 0 0.52" mass="5"/>
-      <geom type="cylinder" size="0.45 0.03" material="bar_base_mat" pos="0 0 1.03" mass="10"/>
-    </body>
-
-    <!-- Table 4: Far Top (Staggered) -->
-    <body name="table_4" pos="6.5 1.5 0">
-      <geom type="cylinder" size="0.3 0.02" material="metal_mat" pos="0 0 0.02" mass="20"/>
-      <geom type="cylinder" size="0.04 0.5" material="metal_mat" pos="0 0 0.52" mass="5"/>
-      <geom type="cylinder" size="0.45 0.03" material="bar_base_mat" pos="0 0 1.03" mass="10"/>
-    </body>
-
-    <!-- Table 5: Far Bottom (Staggered) -->
-    <body name="table_5" pos="6.5 -1.5 0">
-      <geom type="cylinder" size="0.3 0.02" material="metal_mat" pos="0 0 0.02" mass="20"/>
-      <geom type="cylinder" size="0.04 0.5" material="metal_mat" pos="0 0 0.52" mass="5"/>
-      <geom type="cylinder" size="0.45 0.03" material="bar_base_mat" pos="0 0 1.03" mass="10"/>
-    </body>
 
   </worldbody>
 </mujoco>

@@ -26,14 +26,14 @@ def _softmin_control(costs: jnp.ndarray, u_samples: jnp.ndarray, ctrl_mask: jnp.
 # Edit these settings to control debug output and visualization.
 # Set DEBUG_ENABLED = False to disable all debugging.
 
-DEBUG_ENABLED = False
+DEBUG_ENABLED = True
 DEBUG_PRINT_EVERY = 10  # Print stats every N steps
 
 DEBUG_FLAGS = DebugFlags(
-    frequency=True,      # Print control loop Hz
-    costs=True,          # Print cost stats (min/max/mean)
+    frequency=False,      # Print control loop Hz
+    costs=False,          # Print cost stats (min/max/mean)
     controls=False,      # Print base_u vs final_u comparison
-    rollouts=False,      # Heavy; leave off for performance unless needed
+    rollouts=True,      # Heavy; leave off for performance unless needed
     verbose=False,       # Extra debug output (collision info, etc.)
 )
 # ======================================================
@@ -232,16 +232,16 @@ class MPPI:
         if near_goal and self.cfg.near_goal_arm_weight is not None:
             arm_weight = float(self.cfg.near_goal_arm_weight)
 
-        # When near goal, force the reference to the final waypoint and slow desired speed for settling.
-        path_distance_eff = self.path_length if near_goal else path_distance
-        desired_speed_eff = self.cfg.desired_speed if not near_goal else 0.05
+        # Near goal: slow down desired speed, but keep tracking from current path position
+        # (Using path_length would make all reference positions identical = zero nominal control!)
+        path_distance_eff = path_distance  # Always use actual path distance
+        desired_speed_eff = self.cfg.near_goal_base_speed if near_goal else self.cfg.desired_speed
 
-        if near_goal:
-            desired_speed_eff = 0.0
-            base_seq = self._goal_seek_sequence(qpos0, base_goal_arr, arm_target_np)
-        else:
-            desired_speed_eff = self.cfg.desired_speed
-            base_seq = self._nominal_sequence(qpos0, base_path_array, path_distances, path_distance_eff, arm_target_np)
+        # Use same nominal sequence generation for both modes - just with different parameters
+        base_seq = self._nominal_sequence(
+            qpos0, base_path_array, path_distances, path_distance_eff, arm_target_np,
+            desired_speed=desired_speed_eff
+        )
 
         self.rng, sub = jax.random.split(self.rng)
         noise = jax.random.normal(sub, (self.cfg.num_samples, self.cfg.horizon, self.nu))
@@ -405,6 +405,7 @@ class MPPI:
         path_distances: jnp.ndarray,
         path_distance: float,
         arm_target: Optional[np.ndarray],
+        desired_speed: Optional[float] = None,
     ) -> jnp.ndarray:
         """
         Nominal controls follow the distance-parameterized base reference using finite differences.
@@ -412,7 +413,8 @@ class MPPI:
         For arm DOFs: gentle drift towards a target pose (tucked by default).
         u_nom_t = (q_ref_{t+1} - q_ref_t) / dt.
         """
-        s_values = path_distance + self.desired_speed * self.dt * np.arange(self.cfg.horizon + 1)
+        speed = desired_speed if desired_speed is not None else self.desired_speed
+        s_values = path_distance + speed * self.dt * np.arange(self.cfg.horizon + 1)
 
         # Build full qpos reference sequence
         refs = []

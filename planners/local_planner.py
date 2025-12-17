@@ -80,7 +80,7 @@ class LocalPlanner:
 
         return control
 
-    def _reached_goal(self, current_state, threshold=0.01):
+    def _reached_goal(self, current_state, threshold=0.):
         """Check if base position is close enough to the final base goal."""
         current_qpos = np.array(current_state['qpos'])
         current_base = current_qpos[:BASE_DOFS]

@@ -184,10 +184,12 @@ class BartenderController:
         ctrl[:base_len] = control[:base_len]
 
         # Arm actuators (position control): send position targets (current + delta)
+        # MPPI outputs velocity (rad/s), so multiply by dt to get position delta
         pos_ctrl_len = min(self.model.nu - 3, control.shape[0] - base_len)
         if pos_ctrl_len > 0:
             current_qpos = self.data.qpos[3 : 3 + pos_ctrl_len]
-            ctrl[3 : 3 + pos_ctrl_len] = current_qpos + control[base_len : base_len + pos_ctrl_len]
+            arm_velocity = control[base_len : base_len + pos_ctrl_len]
+            ctrl[3 : 3 + pos_ctrl_len] = current_qpos + arm_velocity * self.model.opt.timestep
 
         # Clip to actuator ctrl ranges
         low = self.model.actuator_ctrlrange[:, 0]

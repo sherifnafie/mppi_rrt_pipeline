@@ -12,26 +12,26 @@ BASE_DOFS = 3
 @dataclass
 class MPPIConfig:
     horizon: int = 96
-    num_samples: int = 48  # more samples to cover a longer horizon
-    temperature: float = 1.0  # soft-min weight temperature (lambda in MPPI literature)
+    num_samples: int = 256
+    temperature: float = 2.0
     noise_sigma: Union[float, Sequence[float], np.ndarray] = field(
         default_factory=lambda: np.array([
-            2.5,  # base x velocity noise (m/s)
-            2.5,  # base y velocity noise (m/s)
-            2.5,  # base yaw velocity noise (rad/s)
-            0.1,  # arm joint noise (rad) - repeated to pad to nu
-            0.1,
-            0.1,
+            0.25,  # base x vel noise (m/s)   (<< 1.0 to avoid clipping)
+            0.25,  # base y vel noise (m/s)
+            0.50,  # base yaw vel noise (rad/s)
+            0.05,  # arm joint noise (rad) - repeated to pad to nu
             0.05,
             0.05,
-            0.05,
-            0.05,
-            0.05,
-            0.05,
+            0.03,
+            0.03,
+            0.03,
+            0.03,
+            0.03,
+            0.03,
         ])
     )
 
-    control_penalty: float = 0.02
+    control_penalty: float = 0.08
     collision_penalty: float = 1e4
     spill_penalty: float = 200.0
     terminal_weight: float = 80.0

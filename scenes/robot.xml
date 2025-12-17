@@ -90,9 +90,9 @@
     <light pos="0 0 3"/>
     <!-- Mobile base platform with planar motion (x, y, theta) -->
     <body name="base_platform" pos="0 0 0.06205">
-      <joint name="base_x" type="slide" axis="1 0 0" limited="false" damping="1"/>
-      <joint name="base_y" type="slide" axis="0 1 0" limited="false" damping="1"/>
-      <joint name="base_theta" type="hinge" axis="0 0 1" limited="false" damping="0.5"/>
+      <joint name="base_x" type="slide" axis="1 0 0" limited="false" damping="2" frictionloss="0.0" armature="2"/>
+      <joint name="base_y" type="slide" axis="0 1 0" limited="false" damping="2" frictionloss="0.0" armature="2"/>
+      <joint name="base_theta" type="hinge" axis="0 0 1" limited="false" damping="2" frictionloss="0.0" armature="2"/>
       <body name="base_link" childclass="robot">
         <inertial pos="0 0 0.06" diaginertia="0.8 0.8 1.2" mass="30"/>
         <!-- Visual shell -->
@@ -194,9 +194,10 @@
 
    <actuator>
      <!-- Base mobility actuators (velocity control) -->
-     <velocity name="base_x_vel"     joint="base_x"     kv="200" forcerange="-2000 2000" ctrlrange="-3 3"/>
-     <velocity name="base_y_vel"     joint="base_y"     kv="200" forcerange="-2000 2000" ctrlrange="-3 3"/>
-     <velocity name="base_theta_vel" joint="base_theta" kv="120" forcerange="-800 800"   ctrlrange="-2 2"/>
+    <velocity name="base_x_vel"     joint="base_x"     kv="0.15" forcerange="-80 80" ctrlrange="-1 1"/>
+    <velocity name="base_y_vel"     joint="base_y"     kv="0.15" forcerange="-80 80" ctrlrange="-1 1"/>
+    <velocity name="base_theta_vel" joint="base_theta" kv="0.2" forcerange="-120 120" ctrlrange="-1 1"/>
+
 
      <!-- Arm actuators (position control) -->
      <position joint="joint_torso"        kp="40" ctrlrange="-4.49 1.35" forcerange="-150 150"/>
