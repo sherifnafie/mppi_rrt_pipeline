@@ -412,3 +412,346 @@ def _push_text_overlay(viewer, key, font, gridpos, text1, text2) -> bool:
         return True
     except Exception:
         return False
+
+
+# -------------------- RRT Tree Visualization --------------------
+
+class RRTTreeOverlay:
+    """
+    Real-time RRT tree visualization overlay for MuJoCo viewer.
+    Renders tree nodes, edges, and sampling ellipsoid during planning.
+
+    Usage:
+        rrt_overlay = RRTTreeOverlay(model)
+        visualizer = WaypointVisualizer(goals, model, overlays=[rrt_overlay])
+
+        # During RRT planning, call update() with the planner instance:
+        def rrt_callback(planner):
+            rrt_overlay.update(planner)
+            viewer.sync()  # Force render update
+
+        rrt.plan(start, goal, callback=rrt_callback)
+    """
+
+    def __init__(self, model, enabled=True, max_edges=500, max_nodes=300):
+        """
+        Args:
+            model: MuJoCo model for coordinate transforms
+            enabled: Whether visualization is active
+            max_edges: Maximum number of tree edges to render (for performance)
+            max_nodes: Maximum number of tree nodes to render (for performance)
+        """
+        self.model = model
+        self.enabled = enabled
+        self.max_edges = max_edges
+        self.max_nodes = max_nodes
+
+        # FK helper for base->world transform
+        self._ghost_data = mujoco.MjData(model)
+        self._path_body_name = "base_platform"
+        self._path_body_id = self._lookup_body(self._path_body_name)
+
+        # Visual settings
+        self.height_offset = 0.08  # Height above ground
+        self.node_radius = 0.008
+        self.edge_width = 0.003
+        self.start_radius = 0.03
+        self.goal_radius = 0.03
+
+        # Colors (RGBA)
+        self.node_rgba = np.array([0.3, 0.5, 0.9, 0.6], dtype=np.float32)
+        self.edge_rgba = np.array([0.4, 0.4, 0.4, 0.4], dtype=np.float32)
+        self.path_node_rgba = np.array([1.0, 0.3, 0.1, 0.9], dtype=np.float32)
+        self.path_edge_rgba = np.array([1.0, 0.2, 0.0, 0.8], dtype=np.float32)
+        self.start_rgba = np.array([0.0, 0.9, 0.0, 0.9], dtype=np.float32)
+        self.goal_rgba = np.array([0.9, 0.0, 0.0, 0.9], dtype=np.float32)
+        self.ellipsoid_rgba = np.array([0.0, 0.8, 0.8, 0.3], dtype=np.float32)
+
+        # Cached tree data (supports both old tree-based and new numpy-based planners)
+        self._tree = None
+        self._start = None
+        self._goal = None
+        self._best_cost = float('inf')
+        self._path_indices = set()
+
+        # New planner format (numpy arrays)
+        self._nodes = None
+        self._parents = None
+        self._node_count = 0
+        self._goal_nodes = []
+
+        # Ellipsoid parameters for informed RRT visualization
+        self._ellipsoid_center = None
+        self._ellipsoid_c_best = float('inf')
+        self._ellipsoid_c_min = 0.0
+        self._ellipsoid_angle = 0.0
+
+    def _lookup_body(self, name: str):
+        try:
+            bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, name)
+            return bid if bid >= 0 else None
+        except mujoco.Error:
+            return None
+
+    def _base_to_world(self, base_state):
+        """Convert base state [x, y, yaw] to world position [x, y, z]."""
+        if self._path_body_id is None:
+            # Fallback: just use XY with fixed height
+            return np.array([base_state[0], base_state[1], self.height_offset], dtype=np.float64)
+
+        # Do FK to get body center position
+        self._ghost_data.qpos[:] = 0
+        self._ghost_data.qpos[:len(base_state)] = base_state
+        mujoco.mj_forward(self.model, self._ghost_data)
+
+        pos = self._ghost_data.xpos[self._path_body_id].copy()
+        pos[2] += self.height_offset
+        return pos
+
+    def update(self, planner):
+        """
+        Update cached tree data from the planner.
+        Call this from the RRT planning callback.
+        Supports both old tree-based and new numpy-based planners.
+        """
+        if not self.enabled:
+            return
+
+        # Try new numpy-based planner format first
+        nodes = getattr(planner, 'nodes', None)
+        parents = getattr(planner, 'parents', None)
+        node_count = getattr(planner, 'node_count', 0)
+
+        if nodes is not None and parents is not None and node_count > 0:
+            # New numpy-based planner
+            self._nodes = nodes[:node_count].copy()
+            self._parents = parents[:node_count].copy()
+            self._node_count = node_count
+            self._goal_nodes = list(getattr(planner, 'goal_nodes', []))
+            self._tree = None  # Clear old format
+
+            # Extract ellipsoid parameters for informed RRT visualization
+            self._ellipsoid_center = getattr(planner, 'ellipsoid_center', None)
+            self._ellipsoid_c_best = getattr(planner, 'ellipsoid_c_best', float('inf'))
+            self._ellipsoid_c_min = getattr(planner, 'ellipsoid_c_min', 0.0)
+            self._ellipsoid_angle = getattr(planner, 'ellipsoid_angle', 0.0)
+
+            # Compute path indices for highlighting
+            self._path_indices = set()
+            if self._goal_nodes:
+                # Find best goal and trace back
+                costs = getattr(planner, 'costs', None)
+                if costs is not None:
+                    best_goal_idx = min(self._goal_nodes, key=lambda i: costs[i])
+                    idx = best_goal_idx
+                    while idx >= 0:
+                        self._path_indices.add(idx)
+                        idx = self._parents[idx]
+        else:
+            # Fall back to old tree-based planner format
+            self._tree = getattr(planner, '_tree', None)
+            self._start = getattr(planner, '_start', None)
+            self._goal = getattr(planner, '_goal', None)
+            self._best_cost = getattr(planner, '_best_cost', float('inf'))
+            best_goal_idx = getattr(planner, '_best_goal_idx', None)
+
+            # Compute path indices for highlighting
+            self._path_indices = set()
+            if self._tree is not None and best_goal_idx is not None:
+                idx = best_goal_idx
+                while idx is not None:
+                    self._path_indices.add(idx)
+                    idx = self._tree[idx].parent
+
+    def toggle(self):
+        """Toggle visualization on/off."""
+        self.enabled = not self.enabled
+
+    def draw(self, scene):
+        """
+        Render the RRT tree into the MuJoCo scene.
+        Called by WaypointVisualizer._render().
+        Supports both old tree-based and new numpy-based planners.
+        """
+        if not self.enabled:
+            return
+
+        # Use new numpy-based format if available
+        if self._nodes is not None and self._node_count > 0:
+            self._draw_numpy_tree(scene)
+            return
+
+        # Fall back to old tree-based format
+        if self._tree is None:
+            return
+
+        tree = self._tree
+        n_nodes = len(tree)
+        if n_nodes == 0:
+            return
+
+        # Sample edges for performance
+        edge_step = max(1, n_nodes // self.max_edges)
+        node_step = max(1, n_nodes // self.max_nodes)
+
+        # Draw tree edges (gray lines)
+        for i in range(0, n_nodes, edge_step):
+            if scene.ngeom >= scene.maxgeom:
+                break
+            node = tree[i]
+            if node.parent is None:
+                continue
+
+            parent_node = tree[node.parent]
+            pos1 = self._base_to_world(parent_node.state)
+            pos2 = self._base_to_world(node.state)
+
+            # Check if this edge is part of the best path
+            is_path_edge = i in self._path_indices and node.parent in self._path_indices
+            rgba = self.path_edge_rgba if is_path_edge else self.edge_rgba
+
+            self._draw_line(scene, pos1, pos2, rgba, width=self.edge_width * (2 if is_path_edge else 1))
+
+        # Draw tree nodes (blue dots)
+        for i in range(0, n_nodes, node_step):
+            if scene.ngeom >= scene.maxgeom:
+                break
+            node = tree[i]
+            pos = self._base_to_world(node.state)
+
+            is_path_node = i in self._path_indices
+            rgba = self.path_node_rgba if is_path_node else self.node_rgba
+            radius = self.node_radius * (1.5 if is_path_node else 1.0)
+
+            self._draw_sphere(scene, pos, radius, rgba)
+
+        # Draw start (green)
+        if self._start is not None and scene.ngeom < scene.maxgeom:
+            pos = self._base_to_world(self._start)
+            self._draw_sphere(scene, pos, self.start_radius, self.start_rgba)
+
+        # Draw goal (red)
+        if self._goal is not None and scene.ngeom < scene.maxgeom:
+            pos = self._base_to_world(self._goal)
+            self._draw_sphere(scene, pos, self.goal_radius, self.goal_rgba)
+
+    def _draw_numpy_tree(self, scene):
+        """Draw only path nodes (dots) - no tree edges or exploration nodes."""
+        n_nodes = self._node_count
+        if n_nodes == 0:
+            return
+
+        # Only draw nodes that are part of the best path
+        for i in self._path_indices:
+            if scene.ngeom >= scene.maxgeom:
+                break
+            if i < n_nodes:
+                pos = self._base_to_world(self._nodes[i])
+                self._draw_sphere(scene, pos, self.node_radius * 1.5, self.path_node_rgba)
+
+        # Draw start (first node, green)
+        if n_nodes > 0 and scene.ngeom < scene.maxgeom:
+            pos = self._base_to_world(self._nodes[0])
+            self._draw_sphere(scene, pos, self.start_radius, self.start_rgba)
+
+        # Draw goal nodes (red)
+        for goal_idx in self._goal_nodes:
+            if scene.ngeom >= scene.maxgeom:
+                break
+            if goal_idx < n_nodes:
+                pos = self._base_to_world(self._nodes[goal_idx])
+                self._draw_sphere(scene, pos, self.goal_radius, self.goal_rgba)
+
+    def _draw_ellipsoid(self, scene):
+        """Draw the informed RRT* sampling ellipsoid as a flat ellipse on the ground."""
+        if self._ellipsoid_center is None:
+            return
+        if not np.isfinite(self._ellipsoid_c_best) or self._ellipsoid_c_best <= self._ellipsoid_c_min:
+            return
+
+        c_best = self._ellipsoid_c_best
+        c_min = self._ellipsoid_c_min
+
+        # Ellipse parameters
+        a = c_best / 2.0  # Semi-major axis
+        b_sq = (c_best**2 - c_min**2) / 4.0
+        b = np.sqrt(max(b_sq, 1e-6))  # Semi-minor axis
+
+        center = self._ellipsoid_center
+        angle = self._ellipsoid_angle
+        height = self.height_offset + 0.01  # Slightly above tree visualization
+
+        # Draw ellipse as line segments
+        n_segments = 48
+        cos_a, sin_a = np.cos(angle), np.sin(angle)
+
+        prev_pos = None
+        for i in range(n_segments + 1):
+            theta = 2 * np.pi * i / n_segments
+            # Point on ellipse in local coordinates
+            x_local = a * np.cos(theta)
+            y_local = b * np.sin(theta)
+
+            # Rotate to world frame
+            x_world = center[0] + cos_a * x_local - sin_a * y_local
+            y_world = center[1] + sin_a * x_local + cos_a * y_local
+
+            pos = np.array([x_world, y_world, height], dtype=np.float64)
+
+            if prev_pos is not None and scene.ngeom < scene.maxgeom - 1:
+                # Draw line segment
+                self._draw_line(scene, prev_pos, pos, self.ellipsoid_rgba, width=0.015)
+
+            prev_pos = pos
+
+    def _draw_sphere(self, scene, pos, radius, rgba):
+        """Draw a sphere at the given position."""
+        if scene.ngeom >= scene.maxgeom:
+            return
+
+        mujoco.mjv_initGeom(
+            scene.geoms[scene.ngeom],
+            mujoco.mjtGeom.mjGEOM_SPHERE,
+            np.array([radius, 0, 0], dtype=np.float64),
+            np.asarray(pos, dtype=np.float64),
+            np.eye(3).flatten().astype(np.float64),
+            rgba.astype(np.float32),
+        )
+        scene.ngeom += 1
+
+    def _draw_line(self, scene, pos1, pos2, rgba, width=0.003):
+        """Draw a line (capsule) between two positions."""
+        if scene.ngeom >= scene.maxgeom:
+            return
+
+        pos1 = np.asarray(pos1, dtype=np.float64)
+        pos2 = np.asarray(pos2, dtype=np.float64)
+
+        # Capsule center and orientation
+        center = (pos1 + pos2) / 2.0
+        delta = pos2 - pos1
+        length = np.linalg.norm(delta)
+        if length < 1e-6:
+            return
+
+        # Compute rotation matrix to align capsule with the line
+        z_axis = delta / length
+        # Find perpendicular vector
+        if abs(z_axis[2]) < 0.9:
+            x_axis = np.cross(np.array([0, 0, 1]), z_axis)
+        else:
+            x_axis = np.cross(np.array([0, 1, 0]), z_axis)
+        x_axis /= np.linalg.norm(x_axis)
+        y_axis = np.cross(z_axis, x_axis)
+
+        rot = np.column_stack([x_axis, y_axis, z_axis])
+
+        mujoco.mjv_initGeom(
+            scene.geoms[scene.ngeom],
+            mujoco.mjtGeom.mjGEOM_CAPSULE,
+            np.array([width, length / 2.0, 0], dtype=np.float64),
+            center,
+            rot.flatten().astype(np.float64),
+            rgba.astype(np.float32),
+        )
+        scene.ngeom += 1

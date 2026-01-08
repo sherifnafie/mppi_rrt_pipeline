@@ -1,460 +1,1109 @@
-import math
-from dataclasses import dataclass
-from typing import List, Optional
+"""
+Bidirectional Informed RRT* - Fast path finding with path optimization
+Algorithm:
+1. Phase 1 (Bidirectional): Grow two trees (start->goal, goal->start) until connected
+2. Phase 2 (Informed): Once connected, use ellipsoid sampling to optimize the path
 
+Performance features:
+- KD-tree for O(log n) nearest neighbor queries
+- Children lookup table for O(1) subtree updates
+- Early termination when path improvement stalls
+- Path smoothing via shortcutting
+"""
+import math
 import mujoco
 import numpy as np
+import logging
+from typing import Optional, Callable, List
+from scipy.spatial import KDTree
+from scipy.interpolate import CubicSpline
 
 
-# Bodies/geoms we treat as non-blocking during collision checks.
-IGNORED_COLLISION_BODIES = {
-    "world",
-    "floor",
-    "ground",
-    "base_platform",
-    "ground_plane",
-    "base",
-    "base_link",
-    "link_base",
-}
-IGNORED_COLLISION_GEOMS = {
-    "floor",
-    "ground",
-    "groundplane",
-    "ground_plane",
-}
+def plot_rrt_path(path: List[dict], title: str = "RRT Path"):
+    """
+    Plot the RRT path in matplotlib (x, y positions and yaw angles).
+    Call this to debug path planning issues.
+    """
+    import matplotlib.pyplot as plt
 
+    if not path:
+        print("Empty path, nothing to plot")
+        return
 
-@dataclass
-class _Node:
-    state: np.ndarray
-    parent: Optional[int]
-    cost: float
+    # Extract base states
+    states = [wp["base"] for wp in path]
+    x = [s[0] for s in states]
+    y = [s[1] for s in states]
+    yaw = [s[2] for s in states]  # May be unwrapped (continuous)
+    yaw_deg = [np.degrees(s[2]) for s in states]
+    yaw_wrapped = [np.degrees(np.arctan2(np.sin(s[2]), np.cos(s[2]))) for s in states]
+
+    _, axes = plt.subplots(1, 3, figsize=(15, 5))
+
+    # Plot XY path
+    ax1 = axes[0]
+    ax1.plot(x, y, 'b.-', markersize=4, linewidth=1)
+    ax1.plot(x[0], y[0], 'go', markersize=15, label='Start')
+    ax1.plot(x[-1], y[-1], 'ro', markersize=15, label='Goal')
+    # Draw yaw arrows (every 10th point to avoid clutter)
+    for i in range(0, len(x), max(1, len(x) // 20)):
+        dx = 0.15 * np.cos(yaw[i])
+        dy = 0.15 * np.sin(yaw[i])
+        ax1.arrow(x[i], y[i], dx, dy, head_width=0.04, head_length=0.02, fc='orange', ec='orange')
+    ax1.set_xlabel('X')
+    ax1.set_ylabel('Y')
+    ax1.set_title(f'{title} - XY Path ({len(path)} pts)')
+    ax1.legend()
+    ax1.axis('equal')
+    ax1.grid(True)
+
+    # Plot yaw over waypoints - both unwrapped and wrapped
+    ax2 = axes[1]
+    ax2.plot(range(len(yaw_deg)), yaw_deg, 'g-', linewidth=2, label='Unwrapped (continuous)')
+    ax2.plot(range(len(yaw_wrapped)), yaw_wrapped, 'b--', linewidth=1, alpha=0.7, label='Wrapped [-180,180]')
+    ax2.axhline(y=180, color='r', linestyle=':', alpha=0.5)
+    ax2.axhline(y=-180, color='r', linestyle=':', alpha=0.5)
+    ax2.set_xlabel('Waypoint Index')
+    ax2.set_ylabel('Yaw (degrees)')
+    ax2.set_title(f'{title} - Yaw Profile')
+    ax2.legend()
+    ax2.grid(True)
+
+    # Plot total rotation
+    ax3 = axes[2]
+    total_rotation = yaw_deg[-1] - yaw_deg[0]
+    shortest_rotation = np.degrees(np.arctan2(np.sin(yaw[-1] - yaw[0]), np.cos(yaw[-1] - yaw[0])))
+    ax3.bar(['Planned\nRotation', 'Shortest\nPossible'], [total_rotation, shortest_rotation],
+            color=['green' if abs(total_rotation - shortest_rotation) < 10 else 'red', 'blue'])
+    ax3.axhline(y=0, color='k', linestyle='-', linewidth=0.5)
+    ax3.set_ylabel('Rotation (degrees)')
+    ax3.set_title(f'Total Rotation: {total_rotation:.1f}° (shortest: {shortest_rotation:.1f}°)')
+    ax3.grid(True, axis='y')
+
+    plt.tight_layout()
+    plt.savefig('/tmp/rrt_path_debug.png', dpi=150)
+    print(f"\n{'='*60}")
+    print(f"RRT PATH DEBUG: {title}")
+    print(f"{'='*60}")
+    print(f"Path saved to: /tmp/rrt_path_debug.png")
+    print(f"Waypoints: {len(path)}")
+    print(f"\nStart: x={x[0]:.3f}, y={y[0]:.3f}, yaw={yaw_deg[0]:.1f}° (wrapped: {yaw_wrapped[0]:.1f}°)")
+    print(f"Goal:  x={x[-1]:.3f}, y={y[-1]:.3f}, yaw={yaw_deg[-1]:.1f}° (wrapped: {yaw_wrapped[-1]:.1f}°)")
+    print(f"\nTotal rotation: {total_rotation:.1f}°")
+    print(f"Shortest possible: {shortest_rotation:.1f}°")
+    is_optimal = abs(total_rotation - shortest_rotation) < 10
+    print(f"Status: {'✓ OPTIMAL' if is_optimal else '✗ SUBOPTIMAL - check yaw interpolation!'}")
+    print(f"{'='*60}\n")
+    plt.show()
+
+logger = logging.getLogger("BiRRT")
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    h = logging.StreamHandler()
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s: %(message)s"))
+    logger.addHandler(h)
+
+IGNORED_COLLISION_BODIES = {"world", "floor", "ground", "base_platform", "ground_plane", "base", "base_link", "link_base"}
+IGNORED_COLLISION_GEOMS = {"floor", "ground", "groundplane", "ground_plane"}
 
 
 class InformedRRTStar:
     """
-    Informed RRT* planner operating in base space (x, y, yaw).
-
-    Collision checks are performed with MuJoCo against the current scene.
-    Only the base DOFs are planned; arm joints are held at the provided
-    start configuration (or zeros if none is provided).
+    Bidirectional Informed RRT* planner for mobile base navigation.
+    Uses MuJoCo for collision detection and KD-tree for efficient nearest neighbor queries.
     """
 
     def __init__(
         self,
         model,
-        step_size: float = 0.35,
-        max_iterations: int = 1700,
-        goal_sample_rate: float = 0.1,
-        neighbor_radius: float = 0.9,
-        rewire_scale: float = 1.6,
-        collision_step: float = 0.05,
-        yaw_weight: float = 0.2,
-        shortcut_attempts: int = 120,
-        output_step: float = 0.05,
+        step_size: float = 0.4,
+        max_iterations: int = 10000,
+        goal_sample_rate: float = 0.15,
+        goal_tolerance: float = 0.2,
+        max_nodes: int = 15000,
         seed: Optional[int] = None,
+        callback: Optional[Callable] = None,
     ):
-        self.model = model
-        self.base_dofs = 3
-        self.step_size = float(step_size)
-        self.max_iterations = int(max_iterations)
-        self.goal_sample_rate = float(goal_sample_rate)
-        self.max_neighbor_radius = float(neighbor_radius)
-        self.rewire_scale = float(rewire_scale)
-        self.collision_step = float(collision_step)
-        self.yaw_weight = float(yaw_weight)
-        self.shortcut_attempts = int(shortcut_attempts)
-        self.output_step = float(output_step)
-        self.goal_connection_radius = max(self.step_size * 1.5, 0.3)
-        self.rng = np.random.default_rng(seed)
+        """
+        Initialize the Bidirectional Informed RRT* planner.
 
+        Args:
+            model: MuJoCo model
+            step_size: Maximum extension distance per iteration
+            max_iterations: Maximum planning iterations
+            goal_sample_rate: Probability of sampling towards other tree (before connection)
+            goal_tolerance: Distance threshold to consider connection between trees
+            max_nodes: Maximum number of tree nodes (per tree)
+            seed: Random seed for reproducibility
+            callback: Optional visualization callback(planner) called each iteration
+        """
+        self.model = model
+        self.step_size = step_size
+        self.max_iterations = max_iterations
+        self.goal_sample_rate = goal_sample_rate
+        self.goal_tolerance = goal_tolerance
+        self.max_nodes = max_nodes
+        self.rng = np.random.default_rng(seed)
+        self.callback = callback
+
+        # RRT* parameters
+        self.gamma_rrt_star = 5.0
+        self.min_rrt_star_nodes = 30
+
+        # Early termination parameters
+        self._stall_threshold = 1000  # Reasonable wait for improvement
+        self._min_improvement = 0.005  # 0.5% improvement threshold
+
+        # MuJoCo collision detection setup
         self._base_body_id = self._find_base_body_id()
         self._robot_body_ids = self._collect_robot_body_ids(self._base_body_id)
         self._collision_data = mujoco.MjData(self.model)
-        self._qpos_template = np.zeros(self.model.nq, dtype=float)
-        self._base_xy_bounds = self._infer_xy_bounds()
-        self._xy_bounds = (
-            self._base_xy_bounds[0].copy(),
-            self._base_xy_bounds[1].copy(),
-        )
+        self._qpos_template = np.zeros(self.model.nq)
         self.tucked_arm_pose = self._load_tucked_pose_from_model()
 
-    def plan(
-        self,
-        start_base: np.ndarray,
-        goal_base: np.ndarray,
-        start_qpos: Optional[np.ndarray] = None,
-        goal_qpos: Optional[np.ndarray] = None,
-    ) -> List[dict]:
-        """
-        Plan a collision-free base path from start to goal.
+        # Primary tree storage (from start)
+        self.nodes = np.zeros((self.max_nodes, 3))
+        self.costs = np.full(self.max_nodes, np.inf)
+        self.parents = np.full(self.max_nodes, -1, dtype=int)
+        self.children = [[] for _ in range(self.max_nodes)]
+        self.node_count = 0
+        self.goal_nodes = []
 
-        Args:
-            start_base: array-like (3,) containing [x, y, yaw]
-            goal_base: array-like (3,) containing [x, y, yaw]
-            start_qpos: optional full configuration for collision posture
-            goal_qpos: unused placeholder for interface symmetry
+        # Secondary tree storage (from goal) - for bidirectional
+        self._nodes_b = np.zeros((self.max_nodes, 3))
+        self._costs_b = np.full(self.max_nodes, np.inf)
+        self._parents_b = np.full(self.max_nodes, -1, dtype=int)
+        self._children_b = [[] for _ in range(self.max_nodes)]
+        self._node_count_b = 0
 
-        Returns:
-            List of waypoints as {'base': np.ndarray}
+        # Connection tracking
+        self._connected = False
+        self._connection_idx_a = -1  # Index in tree A
+        self._connection_idx_b = -1  # Index in tree B
+        self._best_path_cost = np.inf
+
+        # Ellipsoid parameters for visualization (updated during planning)
+        self.ellipsoid_center = None
+        self.ellipsoid_c_best = np.inf
+        self.ellipsoid_c_min = 0.0
+        self.ellipsoid_angle = 0.0  # Rotation angle in XY plane
+
+        # KD-trees
+        self._kdtree_a = None
+        self._kdtree_b = None
+        self._kdtree_size_a = 0
+        self._kdtree_size_b = 0
+        self._kdtree_rebuild_interval = 50
+
+    def plan(self, start_base, goal_base, start_qpos=None, goal_qpos=None, callback=None):
         """
+        Plan a path from start to goal using bidirectional RRT then informed optimization.
+        """
+        if callback:
+            self.callback = callback
+
         start = self._sanitize_state(start_base)
         goal = self._sanitize_state(goal_base)
-        self._update_runtime_bounds(start, goal)
         self._set_qpos_template(start_qpos)
 
+        logger.info(f"Starting Bidirectional Informed RRT* planning...")
+        logger.info(f"  Start: {start}")
+        logger.info(f"  Goal: {goal}")
+        logger.info(f"  Max iterations: {self.max_iterations}, Max nodes: {self.max_nodes}")
+
+        # Check for direct path first - skip RRT if straight line is collision-free
         if self._collision_free(start, goal):
-            print("[InformedRRT*] Direct line is collision-free; returning straight path.")
-            path_states = self._densify_path([start, goal])
-            return [{"base": state} for state in path_states]
+            logger.info("Direct path is collision-free - using densified straight line path")
+            # Densify with proper yaw interpolation (shortest path)
+            dense = self._densify_two_points(start, goal, spacing=0.05)
+            result = [{"base": s} for s in dense]
+            plot_rrt_path(result, title=f"DIRECT: ({start[0]:.1f},{start[1]:.1f}) -> ({goal[0]:.1f},{goal[1]:.1f})")
+            return result
+        else:
+            # Debug: find where collision occurs
+            dist = np.linalg.norm(start[:2] - goal[:2])
+            steps = max(2, int(dist / 0.05))
+            for i in range(steps + 1):
+                t = i / steps
+                state = start + t * (goal - start)
+                state[2] = self._wrap(start[2] + t * self._wrap(goal[2] - start[2]))
+                if not self._state_ok(state, debug=True):
+                    logger.info(f"Direct path blocked at t={t:.2f}, state={state}")
+                    break
 
-        tree: List[_Node] = [_Node(start, parent=None, cost=0.0)]
-        best_goal_idx: Optional[int] = None
-        best_goal_cost = math.inf
+        # Reset both trees
+        self._reset_trees(start, goal)
 
-        for _ in range(self.max_iterations):
-            sample = self._sample_state(start, goal, best_goal_cost)
-            nearest_idx = self._nearest(tree, sample)
-            new_state = self._steer(tree[nearest_idx].state, sample)
-            if not self._state_in_bounds(new_state):
-                continue
-            if not self._collision_free(tree[nearest_idx].state, new_state):
-                continue
+        c_min = np.linalg.norm(goal[:2] - start[:2])
+        prev_best_cost = np.inf
+        stall_iterations = 0
 
-            parent_idx, new_cost = self._choose_parent(tree, new_state, nearest_idx)
-            new_idx = len(tree)
-            tree.append(_Node(new_state, parent=parent_idx, cost=new_cost))
+        # Initialize ellipsoid parameters for visualization
+        self.ellipsoid_center = (start[:2] + goal[:2]) / 2.0
+        self.ellipsoid_c_min = c_min
+        self.ellipsoid_c_best = np.inf
+        dir_xy = goal[:2] - start[:2]
+        self.ellipsoid_angle = np.arctan2(dir_xy[1], dir_xy[0]) if np.linalg.norm(dir_xy) > 1e-6 else 0.0
 
-            self._rewire(tree, new_idx)
+        for i in range(self.max_iterations):
+            total_nodes = self.node_count + self._node_count_b
+            if total_nodes >= self.max_nodes * 2 - 100:
+                logger.info(f"Reached max nodes ({total_nodes})")
+                break
 
-            if self._distance(new_state, goal) <= self.goal_connection_radius:
-                if self._collision_free(new_state, goal):
-                    goal_cost = new_cost + self._distance(new_state, goal)
-                    if goal_cost + 1e-6 < best_goal_cost:
-                        tree.append(_Node(goal, parent=new_idx, cost=goal_cost))
-                        best_goal_idx = len(tree) - 1
-                        best_goal_cost = goal_cost
+            # Phase 1: Bidirectional growth until connected
+            # Phase 2: After connection, informed optimization on primary tree
+            if not self._connected:
+                # Adaptive bidirectional - help struggling tree
+                tree_b_struggling = self.node_count > self._node_count_b * 3
 
-        if best_goal_idx is None:
-            fallback_idx = self._nearest(tree, goal)
-            path_states = self._extract_path(tree, fallback_idx)
-            if self._collision_free(path_states[-1], goal):
-                path_states.append(goal)
-                print("[InformedRRT*] Goal not reached by tree; using nearest node + straight connection.")
+                if tree_b_struggling and i % 3 != 0:
+                    # Tree B is stuck - give it more attempts with varied sampling
+                    self._grow_tree_b(start, goal)
+                elif i % 2 == 0:
+                    self._grow_tree_a(start, goal)
+                else:
+                    self._grow_tree_b(start, goal)
+
+                # Try to connect trees more aggressively
+                if self.node_count > 0 and self._node_count_b > 0:
+                    self._try_connect_trees()
+                    # Extra connection attempts when trees have enough nodes
+                    if self.node_count > 50 and self._node_count_b > 3:
+                        self._try_connect_trees()
+
+                if self._connected:
+                    self._best_path_cost = self._compute_connected_path_cost()
+                    logger.info(f"Iteration {i+1}: Trees connected! Initial path cost={self._best_path_cost:.3f}")
             else:
-                print("[InformedRRT*] Goal not reached; returning partial path to nearest node.")
+                # Informed phase - optimize using ellipsoid sampling
+                c_best = self._get_best_cost()
+
+                # Update ellipsoid for visualization
+                self.ellipsoid_c_best = c_best
+
+                # Track convergence
+                if np.isfinite(c_best):
+                    if prev_best_cost - c_best > self._min_improvement * prev_best_cost:
+                        stall_iterations = 0
+                        prev_best_cost = c_best
+                    else:
+                        stall_iterations += 1
+
+                    if stall_iterations >= self._stall_threshold:
+                        gap = (c_best - c_min) / c_min * 100 if c_min > 0 else 0
+                        logger.info(f"Early termination: No improvement for {self._stall_threshold} iterations. "
+                                   f"Cost={c_best:.3f}, Gap={gap:.1f}%")
+                        break
+
+                # Informed sampling in ellipsoid
+                self._grow_tree_informed(start, goal, c_best, c_min)
+
+            # Progress logging
+            if (i + 1) % 500 == 0:
+                c_best = self._get_best_cost()
+                status = "CONNECTED" if self._connected else "searching"
+                gap_str = f", gap={((c_best - c_min) / c_min * 100):.1f}%" if np.isfinite(c_best) and c_min > 0 else ""
+                logger.info(f"Iteration {i+1}/{self.max_iterations}: {self.node_count}+{self._node_count_b} nodes, "
+                           f"status={status}, cost={c_best:.3f}{gap_str}")
+
+            # Visualization callback (more frequent during informed phase to see ellipsoid shrink)
+            callback_interval = 10 if self._connected else 25
+            if self.callback is not None and i % callback_interval == 0:
+                self.callback(self)
+
+        logger.info(f"Planning complete: {self.node_count}+{self._node_count_b} nodes, connected={self._connected}")
+
+        # Extract and smooth path
+        path = self._extract_best_path(goal)
+        smoothed = self._smooth_path(path)
+
+        logger.info(f"Path: {len(path)} waypoints -> {len(smoothed)} after smoothing")
+
+        # Densify path using cubic spline interpolation
+        dense = self._densify_path_cubic(smoothed, spacing=0.05)
+
+        logger.info(f"Path: {len(smoothed)} waypoints -> {len(dense)} after cubic densification")
+
+        result = [{"base": s} for s in dense]
+
+        # Debug: plot the RRT path
+        plot_rrt_path(result, title=f"RRT: ({start[0]:.1f},{start[1]:.1f}) -> ({goal[0]:.1f},{goal[1]:.1f})")
+
+        return result
+
+    def _reset_trees(self, start, goal):
+        """Reset both trees to initial state."""
+        # Tree A (from start)
+        self.nodes[0] = start
+        self.costs[0] = 0.0
+        self.parents[0] = -1
+        self.children = [[] for _ in range(self.max_nodes)]
+        self.node_count = 1
+        self.goal_nodes = []
+
+        # Tree B (from goal)
+        self._nodes_b[0] = goal
+        self._costs_b[0] = 0.0
+        self._parents_b[0] = -1
+        self._children_b = [[] for _ in range(self.max_nodes)]
+        self._node_count_b = 1
+
+        # Reset connection state
+        self._connected = False
+        self._connection_idx_a = -1
+        self._connection_idx_b = -1
+        self._best_path_cost = np.inf
+
+        # Reset KD-trees
+        self._kdtree_a = None
+        self._kdtree_b = None
+        self._kdtree_size_a = 0
+        self._kdtree_size_b = 0
+
+    def _grow_tree_a(self, start, goal):
+        """Grow tree A (from start) towards tree B or goal-biased sample."""
+        if self.node_count >= self.max_nodes:
+            return
+
+        r = self.rng.random()
+        if r < 0.10:
+            # 10% - sample directly towards goal
+            x_rand = goal.copy()
+        elif r < 0.25 and self._node_count_b > 0:
+            # 15% - sample towards a node in tree B
+            idx = self.rng.integers(0, self._node_count_b)
+            x_rand = self._nodes_b[idx].copy()
+        elif r < 0.40:
+            # 15% - sample along the line from start to goal (corridor bias)
+            t = self.rng.uniform(0, 1)
+            x_rand = start + t * (goal - start)
+            # Add some lateral noise
+            perp = np.array([-(goal[1]-start[1]), goal[0]-start[0], 0])
+            if np.linalg.norm(perp[:2]) > 1e-6:
+                perp = perp / np.linalg.norm(perp[:2]) * self.rng.uniform(-0.5, 0.5)
+                x_rand[:2] += perp[:2]
+            x_rand[2] = self._wrap(x_rand[2])
         else:
-            path_states = self._extract_path(tree, best_goal_idx)
-            print(f"[InformedRRT*] Reached goal through tree with {len(path_states)} nodes.")
+            # 60% - uniform random sampling
+            margin = 3.0
+            low = np.minimum(start, goal) - margin
+            high = np.maximum(start, goal) + margin
+            low[2], high[2] = -np.pi, np.pi
+            x_rand = self.rng.uniform(low, high)
 
-        path_states = self._shortcut_path(path_states)
-        path_states = self._densify_path(path_states)
-        return [{"base": state} for state in path_states]
+        self._extend_tree_a(x_rand)
 
-    # ---- Sampling and metrics ----
+    def _grow_tree_b(self, start, goal):
+        """Grow tree B (from goal) towards tree A or start-biased sample."""
+        if self._node_count_b >= self.max_nodes:
+            return
 
-    def _sample_state(self, start: np.ndarray, goal: np.ndarray, best_cost: float) -> np.ndarray:
-        if self.rng.random() < self.goal_sample_rate:
-            return goal.copy()
-        if math.isfinite(best_cost):
-            return self._sample_informed(start, goal, best_cost)
-        return self._sample_uniform()
-
-    def _sample_uniform(self) -> np.ndarray:
-        xy_min, xy_max = self._xy_bounds
-        x = self.rng.uniform(xy_min[0], xy_max[0])
-        y = self.rng.uniform(xy_min[1], xy_max[1])
-        yaw = self.rng.uniform(-math.pi, math.pi)
-        return np.array([x, y, yaw], dtype=float)
-
-    def _sample_informed(self, start: np.ndarray, goal: np.ndarray, best_cost: float) -> np.ndarray:
-        c_min = self._distance(start, goal)
-        if not math.isfinite(best_cost) or best_cost <= c_min + 1e-6:
-            return self._sample_uniform()
-
-        direction = goal[:2] - start[:2]
-        dist = np.linalg.norm(direction)
-        if dist < 1e-6:
-            return self._sample_uniform()
-
-        a1 = direction / dist
-        rotation = np.array([[a1[0], -a1[1]], [a1[1], a1[0]]])
-
-        r1 = best_cost / 2.0
-        under_sqrt = best_cost * best_cost - c_min * c_min
-        r2 = math.sqrt(max(under_sqrt, 0.0)) / 2.0
-
-        ball = self._sample_unit_ball(2)
-        xy = rotation @ (np.array([r1, r2]) * ball) + 0.5 * (start[:2] + goal[:2])
-        yaw = self.rng.uniform(-math.pi, math.pi)
-        return np.array([xy[0], xy[1], yaw], dtype=float)
-
-    def _sample_unit_ball(self, dim: int) -> np.ndarray:
-        v = self.rng.normal(size=dim)
-        norm = np.linalg.norm(v)
-        if norm < 1e-9:
-            return self._sample_unit_ball(dim)
-        v /= norm
-        r = self.rng.random() ** (1.0 / dim)
-        return v * r
-
-    def _distance(self, a: np.ndarray, b: np.ndarray) -> float:
-        diff_xy = b[:2] - a[:2]
-        yaw_diff = self._wrap_angle(b[2] - a[2])
-        return math.hypot(np.linalg.norm(diff_xy), self.yaw_weight * abs(yaw_diff))
-
-    def _steer(self, start: np.ndarray, target: np.ndarray) -> np.ndarray:
-        delta = target - start
-        delta[2] = self._wrap_angle(delta[2])
-        dist_xy = np.linalg.norm(delta[:2])
-        if dist_xy <= self.step_size:
-            new_state = start + delta
+        r = self.rng.random()
+        if r < 0.10:
+            # 10% - sample directly towards start
+            x_rand = start.copy()
+        elif r < 0.25 and self.node_count > 0:
+            # 15% - sample towards a node in tree A
+            idx = self.rng.integers(0, self.node_count)
+            x_rand = self.nodes[idx].copy()
+        elif r < 0.40:
+            # 15% - sample along the line from goal to start (corridor bias)
+            t = self.rng.uniform(0, 1)
+            x_rand = goal + t * (start - goal)
+            # Add some lateral noise
+            perp = np.array([-(start[1]-goal[1]), start[0]-goal[0], 0])
+            if np.linalg.norm(perp[:2]) > 1e-6:
+                perp = perp / np.linalg.norm(perp[:2]) * self.rng.uniform(-0.5, 0.5)
+                x_rand[:2] += perp[:2]
+            x_rand[2] = self._wrap(x_rand[2])
         else:
-            scale = self.step_size / (dist_xy + 1e-9)
-            new_state = start + delta * scale
-        new_state[2] = self._wrap_angle(new_state[2])
-        return new_state
+            # 60% - uniform random sampling
+            margin = 3.0
+            low = np.minimum(start, goal) - margin
+            high = np.maximum(start, goal) + margin
+            low[2], high[2] = -np.pi, np.pi
+            x_rand = self.rng.uniform(low, high)
 
-    # ---- Tree helpers ----
+        self._extend_tree_b(x_rand)
 
-    def _nearest(self, tree: List[_Node], state: np.ndarray) -> int:
-        dists = [self._distance(node.state, state) for node in tree]
-        return int(np.argmin(dists))
+    def _extend_tree_a(self, x_rand):
+        """Extend tree A towards x_rand."""
+        nearest_idx = self._nearest_a(x_rand)
+        x_nearest = self.nodes[nearest_idx]
+        x_new = self._steer(x_nearest, x_rand)
 
-    def _near(self, tree: List[_Node], state: np.ndarray) -> List[int]:
-        n = len(tree) + 1
-        radius = min(
-            self.max_neighbor_radius,
-            self.rewire_scale * self.step_size * (math.log(n + 1) / (n + 1)) ** (1 / 2),
-        )
-        idxs = []
-        for i, node in enumerate(tree):
-            if self._distance(node.state, state) <= radius:
-                idxs.append(i)
-        return idxs
+        if self._collision_free(x_nearest, x_new):
+            new_idx = self.node_count
+            self.nodes[new_idx] = x_new
+            self.children[new_idx] = []
 
-    def _choose_parent(self, tree: List[_Node], new_state: np.ndarray, nearest_idx: int) -> tuple[int, float]:
-        best_parent = nearest_idx
-        best_cost = tree[nearest_idx].cost + self._distance(tree[nearest_idx].state, new_state)
-        for idx in self._near(tree, new_state):
-            candidate_cost = tree[idx].cost + self._distance(tree[idx].state, new_state)
-            if candidate_cost + 1e-9 < best_cost and self._collision_free(tree[idx].state, new_state):
-                best_parent = idx
-                best_cost = candidate_cost
-        return best_parent, best_cost
+            near_indices = self._near_a(x_new, new_idx)
+            parent_idx, new_cost = self._choose_parent_a(x_new, nearest_idx, near_indices)
 
-    def _rewire(self, tree: List[_Node], new_idx: int) -> None:
-        new_state = tree[new_idx].state
-        new_cost = tree[new_idx].cost
-        for idx in self._near(tree, new_state):
-            if idx == new_idx or idx == tree[new_idx].parent:
-                continue
-            cost_through_new = new_cost + self._distance(new_state, tree[idx].state)
-            if cost_through_new + 1e-9 < tree[idx].cost and self._collision_free(new_state, tree[idx].state):
-                tree[idx].parent = new_idx
-                tree[idx].cost = cost_through_new
+            self.parents[new_idx] = parent_idx
+            self.costs[new_idx] = new_cost
+            self.children[parent_idx].append(new_idx)
+            self.node_count += 1
 
-    def _extract_path(self, tree: List[_Node], goal_idx: int) -> List[np.ndarray]:
-        path: List[np.ndarray] = []
-        idx = goal_idx
-        while idx is not None:
-            path.append(tree[idx].state)
-            idx = tree[idx].parent
-        path.reverse()
-        return path
+            self._rewire_a(new_idx, near_indices)
 
-    def _shortcut_path(self, path: List[np.ndarray]) -> List[np.ndarray]:
-        if len(path) < 3 or self.shortcut_attempts <= 0:
-            return path
+    def _extend_tree_b(self, x_rand):
+        """Extend tree B towards x_rand with adaptive step size for tight spaces."""
+        nearest_idx = self._nearest_b(x_rand)
+        x_nearest = self._nodes_b[nearest_idx]
+        x_new = self._steer(x_nearest, x_rand)
 
-        path = list(path)
-        for _ in range(self.shortcut_attempts):
-            i, j = sorted(self.rng.integers(0, len(path), size=2))
-            if j <= i + 1:
-                continue
-            if self._collision_free(path[i], path[j]):
-                path = path[: i + 1] + path[j:]
-        return path
-
-    def _densify_path(self, path: List[np.ndarray]) -> List[np.ndarray]:
-        """Interpolate between path nodes to produce a visually dense path."""
-        if len(path) <= 1 or self.output_step <= 0:
-            return path
-
-        dense: List[np.ndarray] = [path[0]]
-        for seg_idx in range(len(path) - 1):
-            a = path[seg_idx]
-            b = path[seg_idx + 1]
-            delta = b - a
-            delta[2] = self._wrap_angle(delta[2])
-            length = np.linalg.norm(delta[:2])
-            steps = max(1, int(math.ceil(length / self.output_step)))
-            for i in range(1, steps + 1):
-                alpha = i / steps
-                state = a + alpha * delta
-                state[2] = self._wrap_angle(state[2])
-                # Avoid duplicating points
-                if np.linalg.norm(state[:2] - dense[-1][:2]) < 1e-6:
-                    continue
-                dense.append(state)
-        return dense
-
-    # ---- Collision and bounds ----
-
-    def _set_qpos_template(self, start_qpos: Optional[np.ndarray]) -> None:
-        self._qpos_template[:] = 0.0
-        base_len = min(self.base_dofs, self.model.nq)
-
-        # Prefer tucked arm pose from model; fall back to provided start_qpos.
-        if self.tucked_arm_pose is not None and self.tucked_arm_pose.size > 0:
-            n_arm = min(self.tucked_arm_pose.size, self.model.nq - base_len)
-            self._qpos_template[base_len : base_len + n_arm] = self.tucked_arm_pose[:n_arm]
-
-        if start_qpos is not None:
-            start_qpos = np.asarray(start_qpos, dtype=float).flatten()
-            n = min(start_qpos.size, self.model.nq)
-            # Base comes from current state; arm slots keep tucked defaults unless no tucked pose.
-            self._qpos_template[: min(base_len, n)] = start_qpos[: min(base_len, n)]
-            if self.tucked_arm_pose is None or self.tucked_arm_pose.size == 0:
-                self._qpos_template[base_len:n] = start_qpos[base_len:n]
-
-    def _collision_free(self, a: np.ndarray, b: np.ndarray) -> bool:
-        delta = b - a
-        delta[2] = self._wrap_angle(delta[2])
-        length = np.linalg.norm(delta[:2])
-        steps = max(2, int(math.ceil(length / max(self.collision_step, 1e-3))))
-        for i in range(steps + 1):
-            alpha = i / steps
-            state = a + alpha * delta
-            state[2] = self._wrap_angle(state[2])
-            if not self._state_in_bounds(state):
-                return False
-            if not self._state_collision_free(state):
-                return False
-        return True
-
-    def _state_collision_free(self, state: np.ndarray) -> bool:
-        self._collision_data.qpos[:] = self._qpos_template
-        self._collision_data.qvel[:] = 0.0
-        n = min(self.base_dofs, self.model.nq)
-        self._collision_data.qpos[:n] = state[:n]
-
-        mujoco.mj_forward(self.model, self._collision_data)
-        if self._collision_data.ncon == 0:
+        # Try full step first
+        if self._collision_free(x_nearest, x_new):
+            self._add_node_to_tree_b(x_new, nearest_idx)
             return True
 
-        for i in range(self._collision_data.ncon):
-            contact = self._collision_data.contact[i]
-            g1, g2 = contact.geom1, contact.geom2
-            b1 = self.model.geom_bodyid[g1]
-            b2 = self.model.geom_bodyid[g2]
+        # If blocked, try smaller steps (helps escape tight spots)
+        for scale in [0.5, 0.25, 0.1]:
+            diff = x_new - x_nearest
+            x_try = x_nearest + diff * scale
+            x_try[2] = self._wrap(x_try[2])
+            if self._collision_free(x_nearest, x_try):
+                self._add_node_to_tree_b(x_try, nearest_idx)
+                return True
 
-            geom1_name = (self.model.geom(g1).name or "").lower()
-            geom2_name = (self.model.geom(g2).name or "").lower()
-            body1_name = (self.model.body(b1).name or "").lower()
-            body2_name = (self.model.body(b2).name or "").lower()
+        return False
 
-            robot1 = b1 in self._robot_body_ids
-            robot2 = b2 in self._robot_body_ids
+    def _add_node_to_tree_b(self, x_new, nearest_idx):
+        """Helper to add a node to tree B."""
+        new_idx = self._node_count_b
+        self._nodes_b[new_idx] = x_new
+        self._children_b[new_idx] = []
 
-            geom1_ground = geom1_name in IGNORED_COLLISION_GEOMS
-            geom2_ground = geom2_name in IGNORED_COLLISION_GEOMS
+        near_indices = self._near_b(x_new, new_idx)
+        parent_idx, new_cost = self._choose_parent_b(x_new, nearest_idx, near_indices)
 
-            # Skip self-contacts between robot bodies.
-            if robot1 and robot2:
+        self._parents_b[new_idx] = parent_idx
+        self._costs_b[new_idx] = new_cost
+        self._children_b[parent_idx].append(new_idx)
+        self._node_count_b += 1
+
+        self._rewire_b(new_idx, near_indices)
+
+    def _try_connect_trees(self):
+        """Try to connect the two trees by finding close node pairs."""
+        if self.node_count == 0 or self._node_count_b == 0:
+            return
+
+        # Check newest nodes in each tree for potential connections
+        # Check last few nodes added to tree A
+        for i in range(max(0, self.node_count - 5), self.node_count):
+            node_a = self.nodes[i]
+
+            # Find nearest in tree B
+            nearest_b = self._nearest_b(node_a)
+            node_b = self._nodes_b[nearest_b]
+
+            dist = np.linalg.norm(node_a[:2] - node_b[:2])
+            if dist < self.goal_tolerance:
+                if self._collision_free(node_a, node_b):
+                    # Compute total path cost
+                    cost = self.costs[i] + self._costs_b[nearest_b] + self._distance(node_a, node_b)
+                    if cost < self._best_path_cost:
+                        self._connected = True
+                        self._connection_idx_a = i
+                        self._connection_idx_b = nearest_b
+                        self._best_path_cost = cost
+
+                        # Add goal nodes from the connection
+                        self._merge_trees_at_connection()
+                        return
+
+    def _merge_trees_at_connection(self):
+        """Merge tree B into tree A at the connection point."""
+        if not self._connected:
+            return
+
+        # Extract path from tree B (from connection back to goal)
+        path_b = []
+        idx = self._connection_idx_b
+        while idx >= 0:
+            path_b.append(self._nodes_b[idx].copy())
+            idx = self._parents_b[idx]
+
+        # path_b is now [connection_node, ..., goal]
+        # Add these nodes to tree A, connecting to connection_idx_a
+        parent_in_a = self._connection_idx_a
+        for i, node in enumerate(path_b):
+            if i == 0:
+                continue  # Skip the connection node itself (might be duplicate)
+
+            new_idx = self.node_count
+            if new_idx >= self.max_nodes:
+                break
+
+            self.nodes[new_idx] = node
+            self.children[new_idx] = []
+            self.parents[new_idx] = parent_in_a
+            self.costs[new_idx] = self.costs[parent_in_a] + self._distance(self.nodes[parent_in_a], node)
+            self.children[parent_in_a].append(new_idx)
+            self.node_count += 1
+            parent_in_a = new_idx
+
+        # Mark the final node as reaching goal
+        if self.node_count > 0:
+            self.goal_nodes.append(self.node_count - 1)
+
+    def _grow_tree_informed(self, start, goal, c_best, c_min):
+        """Grow tree A using informed ellipsoid sampling (after connection)."""
+        if self.node_count >= self.max_nodes:
+            return
+
+        r = self.rng.random()
+        if r < 0.3:
+            # 30% - sample near the straight line (aggressive shortcutting bias)
+            t = self.rng.uniform(0, 1)
+            x_rand = start + t * (goal - start)
+            # Small lateral noise - focused on the corridor
+            perp = np.array([-(goal[1]-start[1]), goal[0]-start[0], 0])
+            if np.linalg.norm(perp[:2]) > 1e-6:
+                perp = perp / np.linalg.norm(perp[:2]) * self.rng.uniform(-0.3, 0.3)
+                x_rand[:2] += perp[:2]
+            x_rand[2] = self._wrap(start[2] + t * self._wrap(goal[2] - start[2]) + self.rng.uniform(-0.2, 0.2))
+        else:
+            # 70% - ellipsoid sampling
+            x_rand = self._sample_ellipsoid(start, goal, c_best, c_min)
+
+        self._extend_tree_a(x_rand)
+
+        # Check if new node can reach goal better
+        new_idx = self.node_count - 1
+        if new_idx >= 0:
+            x_new = self.nodes[new_idx]
+            if np.linalg.norm(x_new[:2] - goal[:2]) <= self.goal_tolerance:
+                if self._collision_free(x_new, goal):
+                    goal_cost = self.costs[new_idx] + self._distance(x_new, goal)
+                    if goal_cost < self._get_best_cost():
+                        g_idx = self.node_count
+                        if g_idx < self.max_nodes:
+                            self.nodes[g_idx] = goal
+                            self.costs[g_idx] = goal_cost
+                            self.parents[g_idx] = new_idx
+                            self.children[g_idx] = []
+                            self.children[new_idx].append(g_idx)
+                            self.node_count += 1
+                            self.goal_nodes.append(g_idx)
+
+    def _compute_connected_path_cost(self):
+        """Compute cost of path through connection point."""
+        if not self._connected:
+            return np.inf
+        return self.costs[self._connection_idx_a] + self._costs_b[self._connection_idx_b]
+
+    def _get_best_cost(self):
+        """Get cost of best solution found so far."""
+        if not self.goal_nodes:
+            return self._best_path_cost if self._connected else np.inf
+        return min(self.costs[idx] for idx in self.goal_nodes)
+
+    def _sample_ellipsoid(self, start, goal, c_best, c_min):
+        """
+        Sample from ellipsoid defined by start, goal, and c_best.
+        Uses 2D ellipsoid for (x,y) and uniform sampling for theta.
+        """
+        if c_best < c_min * 1.01:
+            c_best = c_min * 1.01
+
+        # 2D ellipsoid for position (x, y)
+        center_xy = (start[:2] + goal[:2]) / 2.0
+        a = c_best / 2.0
+        c = c_min / 2.0
+        b = np.sqrt(max(a**2 - c**2, 1e-6))
+
+        # Sample 2D unit disk
+        r = np.sqrt(self.rng.uniform(0, 1))
+        angle = self.rng.uniform(0, 2 * np.pi)
+        x_unit = np.array([r * np.cos(angle), r * np.sin(angle)])
+
+        # Scale by ellipse axes
+        x_ellipse = np.array([a * x_unit[0], b * x_unit[1]])
+
+        # Rotate to align with start-goal direction
+        dir_xy = goal[:2] - start[:2]
+        if np.linalg.norm(dir_xy) > 1e-6:
+            dir_xy = dir_xy / np.linalg.norm(dir_xy)
+            rot_angle = np.arctan2(dir_xy[1], dir_xy[0])
+            cos_a, sin_a = np.cos(rot_angle), np.sin(rot_angle)
+            x_rotated = np.array([
+                cos_a * x_ellipse[0] - sin_a * x_ellipse[1],
+                sin_a * x_ellipse[0] + cos_a * x_ellipse[1]
+            ])
+        else:
+            x_rotated = x_ellipse
+
+        # Final position
+        xy = center_xy + x_rotated
+
+        # Theta: interpolate between start and goal theta with some noise
+        theta_start = start[2]
+        theta_goal = goal[2]
+        theta_diff = self._wrap(theta_goal - theta_start)
+        t = self.rng.uniform(0, 1)
+        theta = self._wrap(theta_start + t * theta_diff + self.rng.uniform(-0.3, 0.3))
+
+        return np.array([xy[0], xy[1], theta])
+
+    def _rotation_to_world_frame(self, a1):
+        """Create deterministic rotation matrix with a1 as first column."""
+        a1 = a1 / np.linalg.norm(a1)
+        if abs(a1[0]) < 0.9:
+            v = np.array([1.0, 0.0, 0.0])
+        else:
+            v = np.array([0.0, 1.0, 0.0])
+        a2 = v - np.dot(v, a1) * a1
+        a2 = a2 / np.linalg.norm(a2)
+        a3 = np.cross(a1, a2)
+        a3 = a3 / np.linalg.norm(a3)
+        return np.column_stack([a1, a2, a3])
+
+    # ==================== Tree A operations ====================
+
+    def _nearest_a(self, x):
+        """Find nearest node in tree A."""
+        n = self.node_count
+        if n < 30:
+            dists = [self._distance(self.nodes[j], x) for j in range(n)]
+            return int(np.argmin(dists))
+
+        if self._kdtree_a is None or n - self._kdtree_size_a >= self._kdtree_rebuild_interval:
+            self._kdtree_a = KDTree(self.nodes[:n, :2])
+            self._kdtree_size_a = n
+
+        _, idx = self._kdtree_a.query(x[:2])
+        return int(idx)
+
+    def _near_a(self, x, exclude_idx):
+        """Find nodes near x in tree A."""
+        n = self.node_count
+        if n < self.min_rrt_star_nodes:
+            return [j for j in range(n) if j != exclude_idx]
+
+        radius = self.gamma_rrt_star * (np.log(n) / n) ** (1.0 / 3.0)
+
+        if self._kdtree_a is not None and self._kdtree_size_a > 0:
+            near_indices = self._kdtree_a.query_ball_point(x[:2], radius)
+            near_indices = [i for i in near_indices if i < n and i != exclude_idx]
+        else:
+            near_indices = [j for j in range(n) if j != exclude_idx and self._distance(self.nodes[j], x) <= radius]
+
+        if len(near_indices) > 30:
+            dists = [self._distance(self.nodes[i], x) for i in near_indices]
+            near_indices = [near_indices[i] for i in np.argsort(dists)[:30]]
+
+        return near_indices
+
+    def _choose_parent_a(self, new_state, nearest_idx, near_indices):
+        """Choose best parent in tree A."""
+        best_parent = nearest_idx
+        min_cost = self.costs[nearest_idx] + self._distance(self.nodes[nearest_idx], new_state)
+
+        for idx in near_indices:
+            c = self.costs[idx] + self._distance(self.nodes[idx], new_state)
+            if c < min_cost and self._collision_free(self.nodes[idx], new_state):
+                best_parent, min_cost = idx, c
+
+        return best_parent, min_cost
+
+    def _rewire_a(self, new_idx, near_indices):
+        """Rewire tree A through new node."""
+        new_state = self.nodes[new_idx]
+        new_cost = self.costs[new_idx]
+
+        for idx in near_indices:
+            if idx == self.parents[new_idx]:
                 continue
-            # Ignore contacts that only involve ground/ignored geoms.
-            if geom1_ground and geom2_ground:
-                continue
-            if robot1 and geom2_ground and body2_name in IGNORED_COLLISION_BODIES:
-                continue
-            if robot2 and geom1_ground and body1_name in IGNORED_COLLISION_BODIES:
-                continue
+            potential_cost = new_cost + self._distance(new_state, self.nodes[idx])
+            if potential_cost < self.costs[idx] and self._collision_free(new_state, self.nodes[idx]):
+                old_parent = self.parents[idx]
+                if old_parent >= 0 and idx in self.children[old_parent]:
+                    self.children[old_parent].remove(idx)
+                self.parents[idx] = new_idx
+                self.children[new_idx].append(idx)
+                self._propagate_costs_a(idx)
 
-            return False
+    def _propagate_costs_a(self, idx):
+        """Propagate cost changes in tree A."""
+        stack = [idx]
+        while stack:
+            curr = stack.pop()
+            parent = self.parents[curr]
+            if parent >= 0:
+                self.costs[curr] = self.costs[parent] + self._distance(self.nodes[parent], self.nodes[curr])
+            stack.extend(self.children[curr])
 
+    # ==================== Tree B operations ====================
+
+    def _nearest_b(self, x):
+        """Find nearest node in tree B."""
+        n = self._node_count_b
+        if n < 30:
+            dists = [self._distance(self._nodes_b[j], x) for j in range(n)]
+            return int(np.argmin(dists))
+
+        if self._kdtree_b is None or n - self._kdtree_size_b >= self._kdtree_rebuild_interval:
+            self._kdtree_b = KDTree(self._nodes_b[:n, :2])
+            self._kdtree_size_b = n
+
+        _, idx = self._kdtree_b.query(x[:2])
+        return int(idx)
+
+    def _near_b(self, x, exclude_idx):
+        """Find nodes near x in tree B."""
+        n = self._node_count_b
+        if n < self.min_rrt_star_nodes:
+            return [j for j in range(n) if j != exclude_idx]
+
+        radius = self.gamma_rrt_star * (np.log(n) / n) ** (1.0 / 3.0)
+
+        if self._kdtree_b is not None and self._kdtree_size_b > 0:
+            near_indices = self._kdtree_b.query_ball_point(x[:2], radius)
+            near_indices = [i for i in near_indices if i < n and i != exclude_idx]
+        else:
+            near_indices = [j for j in range(n) if j != exclude_idx and self._distance(self._nodes_b[j], x) <= radius]
+
+        if len(near_indices) > 30:
+            dists = [self._distance(self._nodes_b[i], x) for i in near_indices]
+            near_indices = [near_indices[i] for i in np.argsort(dists)[:30]]
+
+        return near_indices
+
+    def _choose_parent_b(self, new_state, nearest_idx, near_indices):
+        """Choose best parent in tree B."""
+        best_parent = nearest_idx
+        min_cost = self._costs_b[nearest_idx] + self._distance(self._nodes_b[nearest_idx], new_state)
+
+        for idx in near_indices:
+            c = self._costs_b[idx] + self._distance(self._nodes_b[idx], new_state)
+            if c < min_cost and self._collision_free(self._nodes_b[idx], new_state):
+                best_parent, min_cost = idx, c
+
+        return best_parent, min_cost
+
+    def _rewire_b(self, new_idx, near_indices):
+        """Rewire tree B through new node."""
+        new_state = self._nodes_b[new_idx]
+        new_cost = self._costs_b[new_idx]
+
+        for idx in near_indices:
+            if idx == self._parents_b[new_idx]:
+                continue
+            potential_cost = new_cost + self._distance(new_state, self._nodes_b[idx])
+            if potential_cost < self._costs_b[idx] and self._collision_free(new_state, self._nodes_b[idx]):
+                old_parent = self._parents_b[idx]
+                if old_parent >= 0 and idx in self._children_b[old_parent]:
+                    self._children_b[old_parent].remove(idx)
+                self._parents_b[idx] = new_idx
+                self._children_b[new_idx].append(idx)
+                self._propagate_costs_b(idx)
+
+    def _propagate_costs_b(self, idx):
+        """Propagate cost changes in tree B."""
+        stack = [idx]
+        while stack:
+            curr = stack.pop()
+            parent = self._parents_b[curr]
+            if parent >= 0:
+                self._costs_b[curr] = self._costs_b[parent] + self._distance(self._nodes_b[parent], self._nodes_b[curr])
+            stack.extend(self._children_b[curr])
+
+    # ==================== Common utilities ====================
+
+    def _steer(self, x_from, x_to):
+        """Steer from x_from towards x_to."""
+        diff = x_to - x_from
+        diff[2] = self._wrap(diff[2])
+        dist = np.linalg.norm(diff[:2])
+        if dist > self.step_size:
+            diff[:2] = (diff[:2] / dist) * self.step_size
+        result = x_from + diff
+        result[2] = self._wrap(result[2])
+        return result
+
+    def _distance(self, a, b):
+        """Compute distance between configurations."""
+        pos_dist = np.linalg.norm(a[:2] - b[:2])
+        yaw_dist = abs(self._wrap(b[2] - a[2]))
+        return math.hypot(pos_dist, 0.3 * yaw_dist)
+
+    def _collision_free(self, a, b):
+        """Check if path from a to b is collision-free."""
+        dist = np.linalg.norm(a[:2] - b[:2])
+        steps = max(2, int(dist / 0.05))
+
+        for i in range(steps + 1):
+            t = i / steps
+            state = a + t * (b - a)
+            state[2] = self._wrap(a[2] + t * self._wrap(b[2] - a[2]))
+            if not self._state_ok(state):
+                return False
         return True
 
-    def _state_in_bounds(self, state: np.ndarray) -> bool:
-        xy_min, xy_max = self._xy_bounds
-        return (
-            xy_min[0] - 1e-9 <= state[0] <= xy_max[0] + 1e-9
-            and xy_min[1] - 1e-9 <= state[1] <= xy_max[1] + 1e-9
-        )
+    def _state_ok(self, state, debug=False):
+        """Check if a state is collision-free using MuJoCo."""
+        self._collision_data.qpos[:] = self._qpos_template
+        self._collision_data.qpos[:3] = state
+        mujoco.mj_forward(self.model, self._collision_data)
 
-    # ---- Helpers ----
+        for i in range(self._collision_data.ncon):
+            con = self._collision_data.contact[i]
+            b1 = self.model.geom_bodyid[con.geom1]
+            b2 = self.model.geom_bodyid[con.geom2]
 
-    def _update_runtime_bounds(self, start: np.ndarray, goal: np.ndarray) -> None:
-        xy_min, xy_max = self._base_xy_bounds
-        stacked = np.vstack([xy_min, xy_max, start[:2], goal[:2]])
-        xy_min_new = np.min(stacked, axis=0) - 0.5
-        xy_max_new = np.max(stacked, axis=0) + 0.5
-        self._xy_bounds = (xy_min_new, xy_max_new)
-
-    def _infer_xy_bounds(self) -> tuple[np.ndarray, np.ndarray]:
-        center = np.zeros(2, dtype=float)
-        extent = 3.0
-        try:
-            center = np.asarray(getattr(self.model.stat, "center", np.zeros(3)))[:2]
-            ext_val = float(getattr(self.model.stat, "extent", 3.0))
-            if math.isfinite(ext_val) and ext_val > 0:
-                extent = ext_val * 1.1
-        except Exception:
-            pass
-        xy_min = center - extent
-        xy_max = center + extent
-        return xy_min, xy_max
-
-    def _sanitize_state(self, state: np.ndarray) -> np.ndarray:
-        arr = np.asarray(state, dtype=float).flatten()
-        if arr.size < self.base_dofs:
-            padded = np.zeros(self.base_dofs, dtype=float)
-            padded[: arr.size] = arr
-            arr = padded
-        arr[2] = self._wrap_angle(arr[2])
-        return arr[: self.base_dofs]
-
-    def _wrap_angle(self, angle: float) -> float:
-        return math.atan2(math.sin(angle), math.cos(angle))
-
-    def _find_base_body_id(self) -> int:
-        for name in ["base_platform", "base_link", "link_base", "base", "torso", "body"]:
-            try:
-                bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, name)
-                if bid >= 0:
-                    return int(bid)
-            except mujoco.Error:
+            if {b1, b2} <= self._robot_body_ids:
                 continue
-            except Exception:
+
+            g1 = (self.model.geom(con.geom1).name or "").lower()
+            g2 = (self.model.geom(con.geom2).name or "").lower()
+            if {g1, g2} & IGNORED_COLLISION_GEOMS:
+                continue
+
+            if debug:
+                b1_name = self.model.body(b1).name
+                b2_name = self.model.body(b2).name
+                logger.info(f"  Collision: {g1}({b1_name}) <-> {g2}({b2_name})")
+            return False
+        return True
+
+    def _extract_best_path(self, goal):
+        """Extract best path from tree."""
+        if not self.goal_nodes:
+            logger.warning("No path to goal found, returning path to nearest")
+            nearest = self._nearest_a(goal)
+            idx = nearest
+        else:
+            best_idx = min(self.goal_nodes, key=lambda idx: self.costs[idx])
+            idx = best_idx
+
+        path = []
+        while idx >= 0:
+            path.append(self.nodes[idx].copy())
+            idx = self.parents[idx]
+
+        path.reverse()
+        return np.array(path)
+
+    def _smooth_path(self, path, max_iterations=50):
+        """Smooth path using shortcutting, then smooth yaw."""
+        if len(path) <= 2:
+            return self._smooth_yaw(path)
+
+        smoothed = path.copy()
+
+        for _ in range(max_iterations):
+            improved = False
+            i = 0
+            while i < len(smoothed) - 2:
+                # Try to shortcut from node i to the furthest reachable node
+                j = len(smoothed) - 1
+                while j > i + 1:
+                    if self._collision_free(smoothed[i], smoothed[j]):
+                        smoothed = np.vstack([smoothed[:i+1], smoothed[j:]])
+                        improved = True
+                        break
+                    j -= 1
+                i += 1
+
+            if not improved:
+                break
+
+        # Final check: can we go directly from start to goal?
+        if len(smoothed) > 2 and self._collision_free(smoothed[0], smoothed[-1]):
+            smoothed = np.vstack([smoothed[0:1], smoothed[-1:]])
+
+        # Smooth yaw to interpolate linearly from start to goal
+        return self._smooth_yaw(smoothed)
+
+    def _smooth_yaw(self, path):
+        """
+        Attempt to smooth yaw values with linear interpolation from start to goal.
+        IMPORTANT: Only applies smoothing if it doesn't introduce collisions.
+        The RRT-planned yaw values are collision-free, so we validate before applying.
+        """
+        if len(path) <= 1:
+            return path
+
+        smoothed = path.copy()
+        n = len(smoothed)
+        start_yaw = smoothed[0][2]
+        goal_yaw = smoothed[-1][2]
+
+        # Compute shortest angular path (always pick direction with |diff| <= pi)
+        yaw_diff = self._wrap(goal_yaw - start_yaw)
+
+        # Apply linear interpolation to intermediate waypoints
+        for i in range(1, n - 1):
+            t = i / (n - 1)
+            smoothed[i][2] = self._wrap(start_yaw + t * yaw_diff)
+
+        # Validate that smoothed path is still collision-free
+        # Check each segment with new yaw values
+        for i in range(len(smoothed) - 1):
+            if not self._collision_free(smoothed[i], smoothed[i + 1]):
+                # Yaw smoothing introduced collision - revert to original yaw values
+                logger.info("Yaw smoothing would introduce collision - keeping RRT-planned yaw values")
+                return path
+
+        return smoothed
+
+    def _densify_path_cubic(self, path, spacing=0.05):
+        """
+        Densify a sparse path using cubic spline interpolation.
+
+        This creates a smooth trajectory from sparse RRT waypoints by:
+        1. Fitting cubic splines to x, y coordinates
+        2. Using proper angle unwrapping for yaw to ensure shortest path rotation
+        3. Sampling the splines at regular intervals
+
+        IMPORTANT: Yaw values are kept UNWRAPPED (continuous) to avoid discontinuities
+        at ±π. This means yaw can exceed [-π, π] but changes smoothly. MPPI should
+        handle this correctly by using angle difference for error computation.
+
+        Args:
+            path: numpy array of shape (n, 3) with [x, y, yaw] waypoints
+            spacing: desired distance between output waypoints (meters)
+
+        Returns:
+            Dense path as numpy array of shape (m, 3) with CONTINUOUS (unwrapped) yaw
+        """
+        if len(path) <= 1:
+            return path
+
+        path = np.array(path)
+        n = len(path)
+
+        # For 2 waypoints, use linear interpolation with proper yaw handling
+        if n == 2:
+            return self._densify_two_points(path[0], path[1], spacing)
+
+        # Compute cumulative arc length for parameterization
+        diffs = np.diff(path[:, :2], axis=0)
+        segment_lengths = np.linalg.norm(diffs, axis=1)
+        cumulative_length = np.concatenate([[0], np.cumsum(segment_lengths)])
+        total_length = cumulative_length[-1]
+
+        if total_length < 1e-6:
+            return path
+
+        # Normalize to [0, 1] parameter
+        t_original = cumulative_length / total_length
+
+        # Unwrap yaw angles to make them continuous (avoid jumps at ±π)
+        yaw_unwrapped = self._unwrap_angles(path[:, 2])
+
+        # Fit cubic splines for x, y, and unwrapped yaw
+        # Use 'natural' boundary condition for smooth endpoints
+        cs_x = CubicSpline(t_original, path[:, 0], bc_type='natural')
+        cs_y = CubicSpline(t_original, path[:, 1], bc_type='natural')
+        cs_yaw = CubicSpline(t_original, yaw_unwrapped, bc_type='natural')
+
+        # Determine number of output points based on spacing
+        num_points = max(2, int(total_length / spacing) + 1)
+        t_dense = np.linspace(0, 1, num_points)
+
+        # Sample the splines
+        x_dense = cs_x(t_dense)
+        y_dense = cs_y(t_dense)
+        yaw_dense = cs_yaw(t_dense)  # Keep UNWRAPPED - no discontinuities!
+
+        # Stack into output array
+        dense_path = np.column_stack([x_dense, y_dense, yaw_dense])
+
+        # Ensure start and end points are exact
+        dense_path[0] = path[0]
+        dense_path[-1, :2] = path[-1, :2]
+        # Keep interpolated yaw for end point to maintain continuity
+
+        return dense_path
+
+    def _densify_two_points(self, start, goal, spacing):
+        """
+        Densify a path between two points with proper yaw interpolation.
+        Uses linear interpolation for position and CONTINUOUS (unwrapped) yaw.
+
+        Yaw is NOT wrapped to avoid discontinuities at ±π. The output yaw
+        smoothly transitions from start to goal via the shortest angular path.
+        """
+        start = np.array(start)
+        goal = np.array(goal)
+
+        dist = np.linalg.norm(goal[:2] - start[:2])
+        num_points = max(2, int(dist / spacing) + 1)
+
+        # Compute shortest yaw difference (this tells us which direction to rotate)
+        yaw_diff = self._wrap(goal[2] - start[2])
+
+        dense = []
+        for i in range(num_points):
+            t = i / (num_points - 1) if num_points > 1 else 0
+            x = start[0] + t * (goal[0] - start[0])
+            y = start[1] + t * (goal[1] - start[1])
+            # Keep yaw UNWRAPPED - continuous interpolation, no wrapping!
+            yaw = start[2] + t * yaw_diff
+            dense.append([x, y, yaw])
+
+        return np.array(dense)
+
+    def _unwrap_angles(self, angles):
+        """
+        Unwrap angles to make them continuous (no jumps at ±π).
+        This ensures cubic spline interpolation takes the shortest path.
+        """
+        unwrapped = np.zeros_like(angles)
+        unwrapped[0] = angles[0]
+
+        for i in range(1, len(angles)):
+            diff = self._wrap(angles[i] - unwrapped[i-1])
+            unwrapped[i] = unwrapped[i-1] + diff
+
+        return unwrapped
+
+    def _wrap(self, a):
+        """Wrap angle to [-pi, pi]."""
+        return math.atan2(math.sin(a), math.cos(a))
+
+    def _sanitize_state(self, s):
+        """Sanitize state to [x, y, theta]."""
+        s = np.array(s).flatten()[:3]
+        s[2] = self._wrap(s[2])
+        return s
+
+    def _set_qpos_template(self, start_qpos):
+        """Set qpos template for collision checking."""
+        self._qpos_template.fill(0)
+        if self.tucked_arm_pose is not None:
+            n = min(len(self.tucked_arm_pose), self.model.nq - 3)
+            self._qpos_template[3:3+n] = self.tucked_arm_pose[:n]
+        elif start_qpos is not None:
+            self._qpos_template[:] = start_qpos
+
+    def _find_base_body_id(self):
+        """Find base body ID from common names."""
+        for name in ["base_link", "base", "chassis", "base_platform"]:
+            try:
+                return mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, name)
+            except:
                 continue
         return 1
 
-    def _collect_robot_body_ids(self, base_id: int) -> set:
-        parent = np.asarray(self.model.body_parentid, dtype=int)
-        robot_ids = set()
-        stack = [base_id]
-        while stack:
-            current = stack.pop()
-            if current in robot_ids:
-                continue
-            robot_ids.add(current)
-            children = np.nonzero(parent == current)[0].tolist()
-            stack.extend(children)
-        return robot_ids
+    def _collect_robot_body_ids(self, base_id):
+        """Collect all body IDs belonging to robot."""
+        ids = {base_id}
+        for i in range(self.model.nbody):
+            if self.model.body_parentid[i] in ids:
+                ids.add(i)
+        return ids
 
-    def _load_tucked_pose_from_model(self) -> Optional[np.ndarray]:
-        """Read tucked arm pose from a named numeric in the MJCF (if present)."""
+    def _load_tucked_pose_from_model(self):
+        """Load tucked arm pose from model if available."""
         try:
             idx = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_NUMERIC, "tucked_arm_pose")
-        except Exception:
-            return None
-        if idx < 0 or not hasattr(self.model, "numeric_adr"):
-            return None
-        try:
-            adr = int(self.model.numeric_adr[idx])
-            size = int(self.model.numeric_size[idx])
-            data = np.array(self.model.numeric_data[adr : adr + size], dtype=float)
-            return data
-        except Exception:
+            adr = self.model.numeric_adr[idx]
+            return self.model.numeric_data[adr:adr + self.model.numeric_size[idx]]
+        except:
             return None
