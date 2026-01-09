@@ -16,7 +16,14 @@ import numpy as np
 import logging
 from typing import Optional, Callable, List
 from scipy.spatial import KDTree
-from scipy.interpolate import CubicSpline
+
+# Import tree visualization from Evaluation module
+import os
+_project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+import sys
+if _project_root not in sys.path:
+    sys.path.insert(0, _project_root)
+from Evaluation.rrt_tree_visualizer import plot_rrt_trees, plot_rrt_full_analysis
 
 
 def plot_rrt_path(path: List[dict], title: str = "RRT Path"):
@@ -329,6 +336,11 @@ class InformedRRTStar:
 
         # Debug: plot the RRT path
         plot_rrt_path(result, title=f"RRT: ({start[0]:.1f},{start[1]:.1f}) -> ({goal[0]:.1f},{goal[1]:.1f})")
+
+        # Plot tree visualization with ellipsoid (blue=start tree, red=goal tree)
+        plot_rrt_trees(self, path=result,
+                      title=f"RRT Trees: ({start[0]:.1f},{start[1]:.1f}) -> ({goal[0]:.1f},{goal[1]:.1f})",
+                      save_path="/tmp/rrt_trees.png")
 
         return result
 
@@ -953,16 +965,19 @@ class InformedRRTStar:
 
     def _densify_path_cubic(self, path, spacing=0.05):
         """
-        Densify a sparse path using cubic spline interpolation.
+        Densify a sparse path using piecewise Catmull-Rom cubic interpolation.
 
-        This creates a smooth trajectory from sparse RRT waypoints by:
-        1. Fitting cubic splines to x, y coordinates
-        2. Using proper angle unwrapping for yaw to ensure shortest path rotation
-        3. Sampling the splines at regular intervals
+        This creates a smooth trajectory that:
+        1. Passes EXACTLY through all RRT nodes
+        2. Uses cubic Hermite interpolation between each pair of consecutive nodes
+        3. Computes tangents using Catmull-Rom formula (based on neighboring nodes)
+        4. Stays close to the straight-line edges between nodes (no wild oscillations)
+
+        The Catmull-Rom spline is C1 continuous (smooth tangents) and passes through
+        all control points while following them closely.
 
         IMPORTANT: Yaw values are kept UNWRAPPED (continuous) to avoid discontinuities
-        at ±π. This means yaw can exceed [-π, π] but changes smoothly. MPPI should
-        handle this correctly by using angle difference for error computation.
+        at ±π. This means yaw can exceed [-π, π] but changes smoothly.
 
         Args:
             path: numpy array of shape (n, 3) with [x, y, yaw] waypoints
@@ -981,43 +996,63 @@ class InformedRRTStar:
         if n == 2:
             return self._densify_two_points(path[0], path[1], spacing)
 
-        # Compute cumulative arc length for parameterization
-        diffs = np.diff(path[:, :2], axis=0)
-        segment_lengths = np.linalg.norm(diffs, axis=1)
-        cumulative_length = np.concatenate([[0], np.cumsum(segment_lengths)])
-        total_length = cumulative_length[-1]
-
-        if total_length < 1e-6:
-            return path
-
-        # Normalize to [0, 1] parameter
-        t_original = cumulative_length / total_length
-
         # Unwrap yaw angles to make them continuous (avoid jumps at ±π)
-        yaw_unwrapped = self._unwrap_angles(path[:, 2])
+        path_continuous = path.copy()
+        path_continuous[:, 2] = self._unwrap_angles(path[:, 2])
 
-        # Fit cubic splines for x, y, and unwrapped yaw
-        # Use 'natural' boundary condition for smooth endpoints
-        cs_x = CubicSpline(t_original, path[:, 0], bc_type='natural')
-        cs_y = CubicSpline(t_original, path[:, 1], bc_type='natural')
-        cs_yaw = CubicSpline(t_original, yaw_unwrapped, bc_type='natural')
+        # Compute tangents at each node using Catmull-Rom formula
+        # Tangent at node i = (P[i+1] - P[i-1]) / 2 (scaled by tau=0.5 for standard Catmull-Rom)
+        tangents = np.zeros_like(path_continuous)
 
-        # Determine number of output points based on spacing
-        num_points = max(2, int(total_length / spacing) + 1)
-        t_dense = np.linspace(0, 1, num_points)
+        # Interior nodes: use central difference
+        for i in range(1, n - 1):
+            tangents[i] = 0.5 * (path_continuous[i + 1] - path_continuous[i - 1])
 
-        # Sample the splines
-        x_dense = cs_x(t_dense)
-        y_dense = cs_y(t_dense)
-        yaw_dense = cs_yaw(t_dense)  # Keep UNWRAPPED - no discontinuities!
+        # Endpoint tangents: use one-sided differences
+        tangents[0] = path_continuous[1] - path_continuous[0]
+        tangents[-1] = path_continuous[-1] - path_continuous[-2]
 
-        # Stack into output array
-        dense_path = np.column_stack([x_dense, y_dense, yaw_dense])
+        # Build dense path segment by segment
+        dense_points = []
 
-        # Ensure start and end points are exact
-        dense_path[0] = path[0]
-        dense_path[-1, :2] = path[-1, :2]
-        # Keep interpolated yaw for end point to maintain continuity
+        for i in range(n - 1):
+            # Hermite basis functions for cubic interpolation
+            # H(t) = h00(t)*p0 + h10(t)*m0 + h01(t)*p1 + h11(t)*m1
+            # where h00(t) = 2t³-3t²+1, h10(t) = t³-2t²+t, h01(t) = -2t³+3t², h11(t) = t³-t²
+
+            p0 = path_continuous[i]
+            p1 = path_continuous[i + 1]
+            m0 = tangents[i]
+            m1 = tangents[i + 1]
+
+            # Compute segment length for determining number of samples
+            segment_length = np.linalg.norm(p1[:2] - p0[:2])
+            num_segment_points = max(2, int(segment_length / spacing) + 1)
+
+            # Don't include endpoint (will be start of next segment) except for last segment
+            if i < n - 2:
+                t_values = np.linspace(0, 1, num_segment_points)[:-1]
+            else:
+                t_values = np.linspace(0, 1, num_segment_points)
+
+            for t in t_values:
+                # Cubic Hermite basis functions
+                t2 = t * t
+                t3 = t2 * t
+                h00 = 2*t3 - 3*t2 + 1
+                h10 = t3 - 2*t2 + t
+                h01 = -2*t3 + 3*t2
+                h11 = t3 - t2
+
+                # Interpolated point
+                point = h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1
+                dense_points.append(point)
+
+        dense_path = np.array(dense_points)
+
+        # Ensure exact start and end points
+        dense_path[0] = path_continuous[0]
+        dense_path[-1, :2] = path_continuous[-1, :2]
 
         return dense_path
 
