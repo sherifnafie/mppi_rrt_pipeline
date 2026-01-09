@@ -61,9 +61,9 @@ def plot_rrt_trees(
     if len(nodes_b) > 0:
         ax.scatter(nodes_b[:, 0], nodes_b[:, 1], c='red', s=3, alpha=0.5, label=f'Goal Tree ({len(nodes_b)} nodes)')
 
-    # Plot initial ellipsoid (use initial c_best = inf means full ellipse based on c_min)
+    # Plot ellipsoid based on actual path cost
     if planner.ellipsoid_center is not None and planner.ellipsoid_c_min > 0:
-        _plot_ellipsoid(ax, planner, use_initial=True)
+        _plot_ellipsoid(ax, planner, path=path)
 
     # Plot final path if available
     if path:
@@ -116,11 +116,10 @@ def plot_rrt_trees(
     return fig, ax
 
 
-def _plot_ellipsoid(ax, planner, use_initial: bool = True):
+def _plot_ellipsoid(ax, planner, path: Optional[List[dict]] = None):
     """
-    Plot the informed sampling ellipsoid.
+    Plot the informed sampling ellipsoid based on the actual path cost.
 
-    For initial ellipsoid, we show a large representative ellipse.
     The ellipse semi-axes are:
       a = c_best / 2 (semi-major)
       b = sqrt(a^2 - (c_min/2)^2) (semi-minor)
@@ -128,20 +127,26 @@ def _plot_ellipsoid(ax, planner, use_initial: bool = True):
     Args:
         ax: Matplotlib axes
         planner: RRT planner with ellipsoid parameters
-        use_initial: If True, use a representative initial ellipsoid size
+        path: Optional path to compute actual c_best from
     """
     center = planner.ellipsoid_center
     c_min = planner.ellipsoid_c_min
     angle_deg = np.degrees(planner.ellipsoid_angle)
 
-    if use_initial:
-        # For initial visualization, use c_best = 1.5 * c_min as representative
-        # This shows a reasonable initial sampling region
-        c_best = 1.5 * c_min if c_min > 0 else 2.0
-    else:
+    # Compute c_best from actual path if provided
+    if path:
+        states = [wp["base"] for wp in path]
+        c_best = sum(np.linalg.norm(np.array(states[i+1][:2]) - np.array(states[i][:2]))
+                    for i in range(len(states)-1))
+    elif planner.ellipsoid_c_best < np.inf:
         c_best = planner.ellipsoid_c_best
-        if c_best >= np.inf or c_best <= c_min:
-            return  # No valid ellipsoid to draw
+    else:
+        # Fallback: use 1.5 * c_min as representative
+        c_best = 1.5 * c_min if c_min > 0 else 2.0
+
+    # Ensure c_best > c_min for valid ellipsoid
+    if c_best <= c_min:
+        c_best = c_min * 1.01  # Minimal margin
 
     # Compute ellipse dimensions
     a = c_best / 2.0  # Semi-major axis
@@ -160,7 +165,7 @@ def _plot_ellipsoid(ax, planner, use_initial: bool = True):
         linewidth=2,
         linestyle='--',
         alpha=0.8,
-        label=f'Informed Ellipsoid (c_best={c_best:.2f})'
+        label=f'Ellipsoid (path={c_best:.2f}, direct={c_min:.2f})'
     )
     ax.add_patch(ellipse)
 
@@ -247,9 +252,9 @@ def _plot_trees_on_axis(ax, planner, path):
     if len(nodes_b) > 0:
         ax.scatter(nodes_b[:, 0], nodes_b[:, 1], c='red', s=2, alpha=0.5)
 
-    # Ellipsoid
+    # Ellipsoid based on actual path cost
     if planner.ellipsoid_center is not None and planner.ellipsoid_c_min > 0:
-        _plot_ellipsoid(ax, planner, use_initial=True)
+        _plot_ellipsoid(ax, planner, path=path)
 
     # Path
     if path:

@@ -41,7 +41,7 @@ start_theta = float(data.qpos[base_theta_addr])
 
 # Define start and goal positions for robot base
 start = np.array([start_x, start_y, start_theta])   # robot's current position
-goal  = np.array([5.5, -3.0, np.pi/3])               # goal position MUCH FURTHER (x, y, yaw)
+goal  = np.array([5.5, 3.0, np.pi/3])               # goal position MUCH FURTHER (x, y, yaw)
 
 print(f"Robot starting position: [{start_x:.2f}, {start_y:.2f}, {start_theta:.2f}]")
 print(f"Goal position: [{goal[0]:.1f}, {goal[1]:.1f}, {goal[2]:.2f}]")
