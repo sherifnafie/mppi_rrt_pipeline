@@ -16,6 +16,7 @@ def build_rollout_fn(
     dt: float,
     active_qpos_mask: jnp.ndarray,
     active_ctrl_mask: jnp.ndarray,
+    ctrl_to_qvel: jnp.ndarray,
     base_cost_weights: jnp.ndarray,
     ee_body_id: int,
     backend: str | None = None,
@@ -104,8 +105,9 @@ def build_rollout_fn(
 
             # Get controls for this timestep: (n_samples, nu)
             ctrl_batch = u_samples[:, t, :] * active_ctrl_mask
-            # Simple kinematic integration to avoid full dynamics solve per sample.
-            new_qpos = data.qpos + ctrl_batch * dt
+            # Simple kinematic integration (ctrl -> qvel via actuator gear).
+            qvel_batch = ctrl_batch * ctrl_to_qvel
+            new_qpos = data.qpos + qvel_batch * dt
             data = data.replace(ctrl=ctrl_batch, qpos=new_qpos, qvel=jnp.zeros_like(data.qvel))
             data = _batched_forward(data)
 
@@ -172,6 +174,7 @@ def build_rollout_fn_cpu(
     dt: float,
     active_qpos_mask: jnp.ndarray,
     active_ctrl_mask: jnp.ndarray,
+    ctrl_to_qvel: jnp.ndarray,
     base_cost_weights: jnp.ndarray,
     ee_body_id: int,
 ):
@@ -189,6 +192,7 @@ def build_rollout_fn_cpu(
     active_q_mask_np = np.asarray(active_qpos_mask, dtype=float)
     active_ctrl_mask_np = np.asarray(active_ctrl_mask, dtype=float)
     base_w_np = np.asarray(base_cost_weights, dtype=float)
+    ctrl_to_qvel_np = np.asarray(ctrl_to_qvel, dtype=float)
 
     def interpolate_base(base_path_np: np.ndarray, path_distances: np.ndarray, s: float) -> np.ndarray:
         """
@@ -226,9 +230,10 @@ def build_rollout_fn_cpu(
             cost = 0.0
             for t in range(horizon):
                 ctrl = u_seq[t] * active_ctrl_mask_np
+                qvel = ctrl * ctrl_to_qvel_np
 
                 # Simple kinematic integration; avoids dynamic simulation cost.
-                qpos = qpos + ctrl * dt
+                qpos = qpos + qvel * dt
                 qpos = np.asarray(qpos, dtype=float)
 
                 data.qpos[:] = qpos

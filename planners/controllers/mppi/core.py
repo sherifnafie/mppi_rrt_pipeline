@@ -89,6 +89,9 @@ class MPPI:
         self.active_dofs = active_dofs
         self.active_qpos_mask = jnp.array(self._mask_from_indices(active_dofs, self.nq), dtype=jnp.float32)
         self.active_ctrl_mask = jnp.array(self._mask_from_indices(active_dofs, self.nu), dtype=jnp.float32)
+        ctrl_to_qvel = self._compute_ctrl_to_qvel()
+        self.ctrl_to_qvel = jnp.asarray(ctrl_to_qvel, dtype=jnp.float32)
+        self.qvel_to_ctrl = jnp.asarray(1.0 / ctrl_to_qvel, dtype=jnp.float32)
         self.noise_sigma = self._prepare_noise_sigma(self.cfg.noise_sigma, active_dofs)
 
         self.ee_body_id = self._lookup_body_id(self.cfg.ee_body_name)
@@ -136,6 +139,7 @@ class MPPI:
                     self.dt,
                     self.active_qpos_mask,
                     self.active_ctrl_mask,
+                    self.ctrl_to_qvel,
                     self.base_cost_weights,
                     self.ee_body_id,
                     backend=rollout_backend,
@@ -153,6 +157,7 @@ class MPPI:
                     self.dt,
                     self.active_qpos_mask,
                     self.active_ctrl_mask,
+                    self.ctrl_to_qvel,
                     self.base_cost_weights,
                     self.ee_body_id,
                 )
@@ -166,6 +171,7 @@ class MPPI:
                 self.dt,
                 self.active_qpos_mask,
                 self.active_ctrl_mask,
+                self.ctrl_to_qvel,
                 self.base_cost_weights,
                 self.ee_body_id,
             )
@@ -339,6 +345,22 @@ class MPPI:
         mask[safe] = 1.0
         return mask
 
+    def _compute_ctrl_to_qvel(self) -> np.ndarray:
+        gear = np.asarray(self.model.actuator_gear, dtype=float)
+        if gear.ndim == 2:
+            gear_mag = np.linalg.norm(gear, axis=1)
+        elif gear.ndim == 1:
+            if gear.size == self.nu * 6:
+                gear_mag = np.linalg.norm(gear.reshape(self.nu, 6), axis=1)
+            elif gear.size == self.nu:
+                gear_mag = np.abs(gear)
+            else:
+                gear_mag = np.ones((self.nu,), dtype=float)
+        else:
+            gear_mag = np.ones((self.nu,), dtype=float)
+        gear_mag = np.where(gear_mag > 1e-6, gear_mag, 1.0)
+        return gear_mag
+
     def _prepare_noise_sigma(
         self,
         noise_sigma: Union[float, Sequence[float], np.ndarray],
@@ -366,6 +388,7 @@ class MPPI:
             else:
                 print(f"[MPPI] Warning: noise_sigma len {sigma.size} > nu {target}; truncating extra entries")
                 sigma = sigma[:target]
+        sigma = sigma * np.asarray(self.qvel_to_ctrl, dtype=float)
         sigma = np.maximum(sigma, 0.0)
         sigma = sigma * np.asarray(self.active_ctrl_mask, dtype=float)
         return jnp.asarray(sigma, dtype=jnp.float32)
@@ -460,6 +483,7 @@ class MPPI:
         refs_arr = np.asarray(refs, dtype=float)
         diffs = np.diff(refs_arr, axis=0)
         seq = diffs / max(self.dt, 1e-6)
+        seq = seq * np.asarray(self.qvel_to_ctrl, dtype=float)
         seq = seq * np.asarray(self.active_ctrl_mask)
         return jnp.asarray(seq, dtype=jnp.float32)
 
@@ -519,6 +543,7 @@ class MPPI:
             arm_u = arm_delta * self.cfg.near_goal_arm_speed_factor
             seq[t, BASE_DOFS : BASE_DOFS + arm_u.shape[0]] = arm_u
 
+        seq = seq * np.asarray(self.qvel_to_ctrl, dtype=float)
         seq = seq * np.asarray(self.active_ctrl_mask)
         return jnp.asarray(seq, dtype=jnp.float32)
 
