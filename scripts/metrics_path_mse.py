@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+import argparse
+import os
+
+import mujoco
+import numpy as np
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+from metrics_common import (
+    ProgressBar,
+    compute_path_mse,
+    disable_mppi_debug,
+    get_goal_qpos,
+    load_goals,
+    plan_global_path,
+    simulate_control_loop,
+)
+from planners.controllers import MPPIConfig
+
+IEEE_FIGSIZE = (3.5, 6.0)
+IEEE_STYLE = {
+    "font.family": "serif",
+    "font.serif": ["Times New Roman", "Times", "Nimbus Roman", "DejaVu Serif"],
+    "font.size": 8,
+    "axes.labelsize": 8,
+    "axes.titlesize": 8,
+    "legend.fontsize": 7,
+    "xtick.labelsize": 7,
+    "ytick.labelsize": 7,
+    "lines.linewidth": 1.0,
+    "lines.markersize": 3.0,
+}
+plt.rcParams.update(IEEE_STYLE)
+
+DEFAULT_HORIZONS = [64, 96, 128, 160, 192, 224, 256]
+DEFAULT_ROLLOUTS = [16, 32, 64, 96, 128, 160, 192]
+DEFAULT_REPEATS = 5
+DEFAULT_FIXED_ROLLOUTS = 128
+DEFAULT_FIXED_HORIZON = 192
+
+
+def extract_global_xy(path):
+    points = []
+    for wp in path:
+        if isinstance(wp, dict) and "base" in wp:
+            points.append(np.asarray(wp["base"][:2], dtype=float))
+        else:
+            arr = np.asarray(wp, dtype=float)
+            points.append(arr[:2])
+    return np.asarray(points, dtype=float)
+
+
+def run_mse_sweep(
+    model,
+    path,
+    global_xy,
+    start_qpos,
+    goal_qpos,
+    values,
+    fixed_rollouts,
+    fixed_horizon,
+    trials,
+    max_sim_time,
+    control_every_n_steps,
+    seed_base,
+    wait_for_arm,
+    num_samples,
+    sweep_label,
+):
+    mses = []
+    success_counts = []
+    total = len(values)
+    bar = ProgressBar(total, label=sweep_label, unit="pt")
+    for value in values:
+        trial_mses = []
+        successes = 0
+        if fixed_horizon is None:
+            horizon = value
+            rollouts = fixed_rollouts
+        else:
+            horizon = fixed_horizon
+            rollouts = value
+
+        bar.set_status(f"h={horizon}, r={rollouts}")
+        bar.update(bar.current)
+
+        for trial in range(trials):
+            cfg = MPPIConfig(horizon=int(horizon), num_samples=int(rollouts))
+            result = simulate_control_loop(
+                model=model,
+                path=path,
+                start_qpos=start_qpos,
+                goal_qpos=goal_qpos,
+                control_every_n_steps=control_every_n_steps,
+                mppi_config=cfg,
+                mppi_seed=int(seed_base + trial),
+                max_sim_time=max_sim_time,
+                measure_control_time=False,
+                record_base=True,
+                check_goal=True,
+                wait_for_arm=wait_for_arm,
+            )
+            actual_xy = result["base_path"]
+            mse = compute_path_mse(actual_xy, global_xy, num_samples=num_samples)
+            trial_mses.append(mse)
+            if result["success"]:
+                successes += 1
+
+        mses.append(float(np.nanmean(trial_mses)))
+        success_counts.append(successes)
+        bar.advance()
+    bar.close()
+    return mses, success_counts
+
+
+def plot_mse(
+    horizons,
+    horizon_mses,
+    rollouts,
+    rollout_mses,
+    fixed_rollouts,
+    fixed_horizon,
+    output_path,
+    title_suffix,
+):
+    fig, axes = plt.subplots(2, 1, figsize=IEEE_FIGSIZE)
+
+    axes[0].plot(horizons, horizon_mses, marker="o")
+    axes[0].set_xlabel("Horizon length (steps)")
+    axes[0].set_ylabel("Path MSE (m^2)")
+    suffix = title_suffix or ""
+    axes[0].set_title(f"Fixed rollouts = {fixed_rollouts}{suffix}")
+    axes[0].grid(True, linestyle="--", linewidth=0.4, alpha=0.4)
+
+    axes[1].plot(rollouts, rollout_mses, marker="o", color="tab:red")
+    axes[1].set_xlabel("Number of rollouts")
+    axes[1].set_ylabel("Path MSE (m^2)")
+    axes[1].set_title(f"Fixed horizon = {fixed_horizon}{suffix}")
+    axes[1].grid(True, linestyle="--", linewidth=0.4, alpha=0.4)
+
+    fig.tight_layout(pad=0.6)
+    fig.savefig(output_path, dpi=150)
+    plt.close(fig)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Measure base-path MSE vs horizon/rollouts.")
+    parser.add_argument("--scene", default="scenes/bartender_scene_v2.xml")
+    parser.add_argument("--goal-config", default="config/goals.yaml")
+    parser.add_argument("--start-goal", default="serving_position2")
+    parser.add_argument("--goal", default="serving_position1")
+    parser.add_argument("--control-every-n-steps", type=int, default=10)
+    parser.add_argument("--horizons", type=int, nargs="+", default=DEFAULT_HORIZONS)
+    parser.add_argument("--rollouts", type=int, nargs="+", default=DEFAULT_ROLLOUTS)
+    parser.add_argument("--fixed-rollouts", type=int, default=DEFAULT_FIXED_ROLLOUTS)
+    parser.add_argument("--fixed-horizon", type=int, default=DEFAULT_FIXED_HORIZON)
+    parser.add_argument("--trials", type=int, default=DEFAULT_REPEATS)
+    parser.add_argument("--max-sim-time", type=float, default=20.0)
+    parser.add_argument("--rrt-seed", type=int, default=0)
+    parser.add_argument("--mppi-seed", type=int, default=0)
+    parser.add_argument("--mse-samples", type=int, default=200)
+    parser.add_argument("--output-dir", default="metrics_outputs")
+    parser.add_argument("--skip-preview", action="store_true")
+    args = parser.parse_args()
+
+    disable_mppi_debug()
+
+    os.makedirs(args.output_dir, exist_ok=True)
+
+    model = mujoco.MjModel.from_xml_path(args.scene)
+    goals = load_goals(args.goal_config, args.scene)
+    start_qpos = get_goal_qpos(goals, args.start_goal, model)
+    goal_qpos = get_goal_qpos(goals, args.goal, model)
+    wait_for_arm = goals.get(args.goal, {}).get("wait_for_arm", True)
+
+    print("[Metrics] Planning global path...")
+    path = plan_global_path(model, start_qpos, goal_qpos, rrt_seed=args.rrt_seed)
+    global_xy = extract_global_xy(path)
+
+    if not args.skip_preview:
+        preview_horizons = args.horizons[: max(1, min(2, len(args.horizons)))]
+        preview_rollouts = args.rollouts[: max(1, min(2, len(args.rollouts)))]
+        preview_trials = min(2, args.trials)
+
+        print("[Metrics] Generating preview plot...")
+        preview_horizon_mses, _ = run_mse_sweep(
+            model,
+            path,
+            global_xy,
+            start_qpos,
+            goal_qpos,
+            preview_horizons,
+            fixed_rollouts=args.fixed_rollouts,
+            fixed_horizon=None,
+            trials=preview_trials,
+            max_sim_time=min(args.max_sim_time, 10.0),
+            control_every_n_steps=args.control_every_n_steps,
+            seed_base=args.mppi_seed,
+            wait_for_arm=wait_for_arm,
+            num_samples=min(args.mse_samples, 100),
+            sweep_label="Preview (horizon)",
+        )
+        preview_rollout_mses, _ = run_mse_sweep(
+            model,
+            path,
+            global_xy,
+            start_qpos,
+            goal_qpos,
+            preview_rollouts,
+            fixed_rollouts=None,
+            fixed_horizon=args.fixed_horizon,
+            trials=preview_trials,
+            max_sim_time=min(args.max_sim_time, 10.0),
+            control_every_n_steps=args.control_every_n_steps,
+            seed_base=args.mppi_seed,
+            wait_for_arm=wait_for_arm,
+            num_samples=min(args.mse_samples, 100),
+            sweep_label="Preview (rollouts)",
+        )
+
+        preview_path = os.path.join(args.output_dir, "preview_path_mse.png")
+        plot_mse(
+            preview_horizons,
+            preview_horizon_mses,
+            preview_rollouts,
+            preview_rollout_mses,
+            args.fixed_rollouts,
+            args.fixed_horizon,
+            preview_path,
+            title_suffix=" (preview)",
+        )
+        print(f"[Metrics] Preview saved to {preview_path}")
+
+    print("[Metrics] Running full MSE sweep...")
+    horizon_mses, horizon_success = run_mse_sweep(
+        model,
+        path,
+        global_xy,
+        start_qpos,
+        goal_qpos,
+        args.horizons,
+        fixed_rollouts=args.fixed_rollouts,
+        fixed_horizon=None,
+        trials=args.trials,
+        max_sim_time=args.max_sim_time,
+        control_every_n_steps=args.control_every_n_steps,
+        seed_base=args.mppi_seed,
+        wait_for_arm=wait_for_arm,
+        num_samples=args.mse_samples,
+        sweep_label="Horizon sweep",
+    )
+    rollout_mses, rollout_success = run_mse_sweep(
+        model,
+        path,
+        global_xy,
+        start_qpos,
+        goal_qpos,
+        args.rollouts,
+        fixed_rollouts=None,
+        fixed_horizon=args.fixed_horizon,
+        trials=args.trials,
+        max_sim_time=args.max_sim_time,
+        control_every_n_steps=args.control_every_n_steps,
+        seed_base=args.mppi_seed,
+        wait_for_arm=wait_for_arm,
+        num_samples=args.mse_samples,
+        sweep_label="Rollout sweep",
+    )
+
+    output_plot = os.path.join(args.output_dir, "path_mse.png")
+    plot_mse(
+        args.horizons,
+        horizon_mses,
+        args.rollouts,
+        rollout_mses,
+        args.fixed_rollouts,
+        args.fixed_horizon,
+        output_plot,
+        title_suffix="",
+    )
+
+    np.savez(
+        os.path.join(args.output_dir, "path_mse_results.npz"),
+        horizons=np.array(args.horizons),
+        rollouts=np.array(args.rollouts),
+        fixed_rollouts=int(args.fixed_rollouts),
+        fixed_horizon=int(args.fixed_horizon),
+        horizon_mse=np.array(horizon_mses),
+        rollout_mse=np.array(rollout_mses),
+        horizon_success_counts=np.array(horizon_success),
+        rollout_success_counts=np.array(rollout_success),
+        trials=int(args.trials),
+        max_sim_time=float(args.max_sim_time),
+        mse_samples=int(args.mse_samples),
+        control_every_n_steps=int(args.control_every_n_steps),
+    )
+
+    print(f"[Metrics] Results saved to {output_plot}")
+
+
+if __name__ == "__main__":
+    main()

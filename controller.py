@@ -9,8 +9,16 @@ class BartenderController:
     Main controller that coordinates global and local planning.
     """
 
-    def __init__(self, model, data, scene_name, goal_config_path="config/goals.yaml",
-                 control_every_n_steps: int = 1):
+    def __init__(
+        self,
+        model,
+        data,
+        scene_name,
+        goal_config_path="config/goals.yaml",
+        control_every_n_steps: int = 1,
+        mppi_config=None,
+        mppi_seed: int = 0,
+    ):
         """
         Initialize the bartender controller.
 
@@ -22,6 +30,8 @@ class BartenderController:
             control_every_n_steps: Number of simulation steps between control updates.
                 This is passed to the local planner so MPPI rollouts use the correct
                 effective timestep (dt = control_every_n_steps * model.opt.timestep).
+            mppi_config: Optional MPPIConfig override (horizon, samples, etc.).
+            mppi_seed: Random seed for MPPI rollouts.
         """
         self.model = model
         self.data = data
@@ -30,7 +40,13 @@ class BartenderController:
 
         self.goals = self._load_goals(goal_config_path, scene_name)
         self.global_planner = GlobalPlanner(model, data)
-        self.local_planner = LocalPlanner(model, data, control_every_n_steps=control_every_n_steps)
+        self.local_planner = LocalPlanner(
+            model,
+            data,
+            control_every_n_steps=control_every_n_steps,
+            mppi_config=mppi_config,
+            mppi_seed=mppi_seed,
+        )
 
         self.current_path = None
         self.visualizer = None

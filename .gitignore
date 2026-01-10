@@ -42,3 +42,7 @@ MUJOCO_LOG.TXT
 
 # Development
 playground/
+
+
+metrics.txt
+metrics_outputs/

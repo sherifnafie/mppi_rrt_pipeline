@@ -35,7 +35,7 @@ class MPPIConfig:
     collision_penalty: float = 1e4
     spill_penalty: float = 200.0
     terminal_weight: float = 80.0
-    desired_speed: float = 1  # meters per second along the path
+    desired_speed: float = 0.5  # meters per second along the path
     active_dofs: Optional[Sequence[int]] = None  # if set, only these qpos (and matching actuators) are used
     ee_body_name: Optional[str] = None  # used for spill/tilt cost; can be None to disable
 
@@ -59,6 +59,6 @@ class MPPIConfig:
     near_goal_noise_scale: float = 0.5  # multiply base noise_sigma by this when near-goal
     near_goal_arm_noise_scale: float = 0.5  # multiply arm noise_sigma by this when near-goal (lower since nominal is now strong)
     near_goal_arm_weight: Optional[float] = 2.0  # cost weight for arm pose error when near-goal (higher to prioritize arm positioning)
-    near_goal_base_speed: float = 0.3  # m/s cap for base XY velocity when near-goal
-    near_goal_yaw_speed: float = 0.8  # rad/s cap for base yaw velocity when near-goal
-    near_goal_arm_speed_factor: float = 2.0  # proportional gain for arm velocity (rad/s per rad error). Higher = faster arm motion.
+    near_goal_base_speed: float = 0.25  # m/s cap for base XY velocity when near-goal
+    near_goal_yaw_speed: float = 0.6  # rad/s cap for base yaw velocity when near-goal
+    near_goal_arm_speed_factor: float = 1.5  # proportional gain for arm velocity (rad/s per rad error). Higher = faster arm motion.
