@@ -52,7 +52,7 @@ class MPPIConfig:
     # If None, MPPI will try to read a tucked pose from the model's custom numeric (tucked_arm_pose).
     # This is the desired arm joint positions (for DOFs >= BASE_DOFS)
     tucked_arm_pose: Optional[Sequence[float]] = None
-    arm_pose_weight: float = 0.15  # weight for arm pose cost (keep tucked without fighting base tracking)
+    arm_pose_weight: float = 1.5  # weight for arm pose cost (keep tucked without fighting base tracking)
 
     # Near-goal behavior: switch from path-tracking to direct goal-seeking
     near_goal_distance: float = 0.25  # meters of remaining path distance to treat as near-goal

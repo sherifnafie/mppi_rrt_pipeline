@@ -17,6 +17,11 @@ import logging
 from typing import Optional, Callable, List
 from scipy.spatial import KDTree
 
+# ============== RRT DEBUG CONFIGURATION ==============
+# Set to True to enable path debug plots (saves to /tmp/rrt_path_debug.png)
+DEBUG_PLOT_ENABLED = False
+# =====================================================
+
 # Import tree visualization from Evaluation module
 import os
 _project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -224,7 +229,8 @@ class InformedRRTStar:
             # Densify with proper yaw interpolation (shortest path)
             dense = self._densify_two_points(start, goal, spacing=0.05)
             result = [{"base": s} for s in dense]
-            plot_rrt_path(result, title=f"DIRECT: ({start[0]:.1f},{start[1]:.1f}) -> ({goal[0]:.1f},{goal[1]:.1f})")
+            if DEBUG_PLOT_ENABLED:
+                plot_rrt_path(result, title=f"DIRECT: ({start[0]:.1f},{start[1]:.1f}) -> ({goal[0]:.1f},{goal[1]:.1f})")
             return result
         else:
             # Debug: find where collision occurs
@@ -335,7 +341,8 @@ class InformedRRTStar:
         result = [{"base": s} for s in dense]
 
         # Debug: plot the RRT path
-        plot_rrt_path(result, title=f"RRT: ({start[0]:.1f},{start[1]:.1f}) -> ({goal[0]:.1f},{goal[1]:.1f})")
+        if DEBUG_PLOT_ENABLED:
+            plot_rrt_path(result, title=f"RRT: ({start[0]:.1f},{start[1]:.1f}) -> ({goal[0]:.1f},{goal[1]:.1f})")
 
         # Plot tree visualization with ellipsoid (blue=start tree, red=goal tree)
         plot_rrt_trees(self, path=result,
