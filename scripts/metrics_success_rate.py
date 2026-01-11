@@ -10,11 +10,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from metrics_common import (
+    PhaseTracker,
     ProgressBar,
     disable_mppi_debug,
     get_goal_qpos,
     load_goals,
     plan_global_path,
+    print_run_header,
     simulate_control_loop,
 )
 from planners.controllers import MPPIConfig
@@ -34,14 +36,12 @@ IEEE_STYLE = {
 }
 plt.rcParams.update(IEEE_STYLE)
 
-DEFAULT_HORIZONS = [64, 96, 128, 160, 192, 224, 256]
-DEFAULT_ROLLOUTS = [16, 32, 64, 96, 128, 160, 192]
-
-DEFAULT_HORIZONS = []
+DEFAULT_HORIZONS = [4, 8, 12, 16, 24, 32, 48, 64, 128]
+DEFAULT_ROLLOUTS = [2, 4, 6, 8, 12, 16, 24, 32, 64]
 DEFAULT_REPEATS = 5
-DEFAULT_FIXED_ROLLOUTS = 128
-DEFAULT_FIXED_HORIZON = 192
-DEFAULT_MAX_SIM_TIME = 20.0
+DEFAULT_FIXED_ROLLOUTS = 64
+DEFAULT_FIXED_HORIZON = 128
+DEFAULT_MAX_SIM_TIME = 35.0
 
 
 def run_success_sweep(
@@ -62,8 +62,8 @@ def run_success_sweep(
     success_rates = []
     success_counts = []
     total = len(values)
-    bar = ProgressBar(total, label=sweep_label, unit="pt")
-    for value in values:
+    bar = ProgressBar(total, label=sweep_label, unit="pt", num_trials=trials)
+    for idx, value in enumerate(values):
         successes = 0
         if fixed_horizon is None:
             horizon = value
@@ -72,10 +72,11 @@ def run_success_sweep(
             horizon = fixed_horizon
             rollouts = value
 
-        bar.set_status(f"h={horizon}, r={rollouts}")
-        bar.update(bar.current)
+        bar.set_status(f"h={horizon} r={rollouts}")
+        bar.update(idx, trial=0)
 
         for trial in range(trials):
+            bar.update(idx, trial=trial)
             cfg = MPPIConfig(horizon=int(horizon), num_samples=int(rollouts))
             result = simulate_control_loop(
                 model=model,
@@ -113,6 +114,7 @@ def plot_success_rates(
     fig, axes = plt.subplots(2, 1, figsize=IEEE_FIGSIZE)
 
     axes[0].plot(horizons, np.array(horizon_rates) * 100.0, marker="o")
+    axes[0].set_xscale("log")
     axes[0].set_xlabel("Horizon length (steps)")
     axes[0].set_ylabel("Success rate (%)")
     suffix = title_suffix or ""
@@ -121,6 +123,7 @@ def plot_success_rates(
     axes[0].grid(True, linestyle="--", linewidth=0.4, alpha=0.4)
 
     axes[1].plot(rollouts, np.array(rollout_rates) * 100.0, marker="o", color="tab:green")
+    axes[1].set_xscale("log")
     axes[1].set_xlabel("Number of rollouts")
     axes[1].set_ylabel("Success rate (%)")
     axes[1].set_title(f"Fixed horizon = {fixed_horizon}{suffix}")
@@ -152,24 +155,42 @@ def main() -> None:
     args = parser.parse_args()
 
     disable_mppi_debug()
-
     os.makedirs(args.output_dir, exist_ok=True)
 
+    # Print run summary
+    print_run_header(
+        title="MPPI Success Rate Metrics",
+        scene=args.scene,
+        start_goal=args.start_goal,
+        goal=args.goal,
+        horizons=args.horizons,
+        rollouts=args.rollouts,
+        fixed_rollouts=args.fixed_rollouts,
+        fixed_horizon=args.fixed_horizon,
+        trials=args.trials,
+        skip_preview=args.skip_preview,
+    )
+
+    # Setup phase tracking
+    phases = ["Planning", "Preview", "Horizon sweep", "Rollout sweep", "Save results"]
+    tracker = PhaseTracker(phases)
+
+    # Phase 1: Planning
+    tracker.start_phase("Planning global path")
     model = mujoco.MjModel.from_xml_path(args.scene)
     goals = load_goals(args.goal_config, args.scene)
     start_qpos = get_goal_qpos(goals, args.start_goal, model)
     goal_qpos = get_goal_qpos(goals, args.goal, model)
     wait_for_arm = goals.get(args.goal, {}).get("wait_for_arm", True)
-
-    print("[Metrics] Planning global path...")
     path = plan_global_path(model, start_qpos, goal_qpos, rrt_seed=args.rrt_seed)
 
+    # Phase 2: Preview
     if not args.skip_preview:
-        preview_horizons = args.horizons[: max(1, min(2, len(args.horizons)))]
-        preview_rollouts = args.rollouts[: max(1, min(2, len(args.rollouts)))]
+        tracker.start_phase("Preview sweep (quick sanity check)")
+        preview_horizons = [args.horizons[0], args.horizons[-1]] if len(args.horizons) >= 2 else args.horizons
+        preview_rollouts = [args.rollouts[0], args.rollouts[-1]] if len(args.rollouts) >= 2 else args.rollouts
         preview_trials = min(2, args.trials)
 
-        print("[Metrics] Generating preview plot...")
         preview_horizon_rates, _ = run_success_sweep(
             model,
             path,
@@ -179,11 +200,11 @@ def main() -> None:
             fixed_rollouts=args.fixed_rollouts,
             fixed_horizon=None,
             trials=preview_trials,
-            max_sim_time=min(args.max_sim_time, 10.0),
+            max_sim_time=args.max_sim_time,
             control_every_n_steps=args.control_every_n_steps,
             seed_base=args.mppi_seed,
             wait_for_arm=wait_for_arm,
-            sweep_label="Preview (horizon)",
+            sweep_label="  Horizons",
         )
         preview_rollout_rates, _ = run_success_sweep(
             model,
@@ -194,11 +215,11 @@ def main() -> None:
             fixed_rollouts=None,
             fixed_horizon=args.fixed_horizon,
             trials=preview_trials,
-            max_sim_time=min(args.max_sim_time, 10.0),
+            max_sim_time=args.max_sim_time,
             control_every_n_steps=args.control_every_n_steps,
             seed_base=args.mppi_seed,
             wait_for_arm=wait_for_arm,
-            sweep_label="Preview (rollouts)",
+            sweep_label="  Rollouts",
         )
 
         preview_path = os.path.join(args.output_dir, "preview_success_rate.png")
@@ -212,9 +233,12 @@ def main() -> None:
             preview_path,
             title_suffix=" (preview)",
         )
-        print(f"[Metrics] Preview saved to {preview_path}")
+        print(f"  Saved: {preview_path}")
+    else:
+        tracker.skip_phase("Preview sweep")
 
-    print("[Metrics] Running full success rate sweep...")
+    # Phase 3: Full horizon sweep
+    tracker.start_phase(f"Horizon sweep ({len(args.horizons)} points x {args.trials} trials)")
     horizon_rates, horizon_counts = run_success_sweep(
         model,
         path,
@@ -228,8 +252,11 @@ def main() -> None:
         control_every_n_steps=args.control_every_n_steps,
         seed_base=args.mppi_seed,
         wait_for_arm=wait_for_arm,
-        sweep_label="Horizon sweep",
+        sweep_label="  Progress",
     )
+
+    # Phase 4: Full rollout sweep
+    tracker.start_phase(f"Rollout sweep ({len(args.rollouts)} points x {args.trials} trials)")
     rollout_rates, rollout_counts = run_success_sweep(
         model,
         path,
@@ -243,9 +270,11 @@ def main() -> None:
         control_every_n_steps=args.control_every_n_steps,
         seed_base=args.mppi_seed,
         wait_for_arm=wait_for_arm,
-        sweep_label="Rollout sweep",
+        sweep_label="  Progress",
     )
 
+    # Phase 5: Save results
+    tracker.start_phase("Saving results")
     output_plot = os.path.join(args.output_dir, "success_rate.png")
     plot_success_rates(
         args.horizons,
@@ -272,8 +301,10 @@ def main() -> None:
         max_sim_time=float(args.max_sim_time),
         control_every_n_steps=int(args.control_every_n_steps),
     )
+    print(f"  Plot: {output_plot}")
+    print(f"  Data: {os.path.join(args.output_dir, 'success_rate_results.npz')}")
 
-    print(f"[Metrics] Results saved to {output_plot}")
+    tracker.finish()
 
 
 if __name__ == "__main__":

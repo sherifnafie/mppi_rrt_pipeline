@@ -121,7 +121,7 @@ def plot_rrt_path(path: List[dict], title: str = "RRT Path"):
     plt.show(block=True)
 
 logger = logging.getLogger("BiRRT")
-logger.setLevel(logging.INFO)
+logger.setLevel(logging.WARNING)
 if not logger.handlers:
     h = logging.StreamHandler()
     h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s: %(message)s"))
@@ -354,9 +354,10 @@ class InformedRRTStar:
             plot_rrt_path(result, title="RRT: from start to goal")
 
         # Plot tree visualization with ellipsoid (blue=start tree, red=goal tree)
-        plot_rrt_trees(self, path=result,
-                      title="RRT Trees: from start to goal",
-                      save_path="/tmp/rrt_trees.png")
+        if DEBUG_PLOT_ENABLED:
+            plot_rrt_trees(self, path=result,
+                          title="RRT Trees: from start to goal",
+                          save_path="/tmp/rrt_trees.png")
 
         return result
 

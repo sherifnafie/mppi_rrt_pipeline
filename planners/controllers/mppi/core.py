@@ -145,9 +145,11 @@ class MPPI:
                     backend=rollout_backend,
                 )
                 self._rollout_fn_cpu = None
-                print("[MPPI] Using MJX GPU backend for rollouts.")
+                if DEBUG_ENABLED:
+                    print("[MPPI] Using MJX GPU backend for rollouts.")
             except NotImplementedError as e:
-                print(f"[MPPI] MJX doesn't support this model ({e}); falling back to CPU rollout.")
+                if DEBUG_ENABLED:
+                    print(f"[MPPI] MJX doesn't support this model ({e}); falling back to CPU rollout.")
                 self._use_mjx = False
                 self.mjx_model = None
                 self._rollout_fn = None
@@ -162,7 +164,8 @@ class MPPI:
                     self.ee_body_id,
                 )
         else:
-            print("[MPPI] MJX backend not available; falling back to CPU rollout (install mujoco>=3.1 for MJX).")
+            if DEBUG_ENABLED:
+                print("[MPPI] MJX backend not available; falling back to CPU rollout (install mujoco>=3.1 for MJX).")
             self.mjx_model = None
             self._rollout_fn = None
             self._rollout_fn_cpu = build_rollout_fn_cpu(

@@ -254,6 +254,7 @@ def run_simulation(
     camera_name=None,
     multi_cam=False,
     verbose=True,
+    control_every_n_steps=10,
 ):
     """
     Run simulation and record to MP4.
@@ -269,6 +270,7 @@ def run_simulation(
         camera_name: Optional camera name from scene XML
         multi_cam: If True, render 2x2 grid of multiple camera angles
         verbose: Print progress updates
+        control_every_n_steps: Run MPPI every N simulation steps (default: 10)
 
     Returns:
         dict with statistics about the recording
@@ -278,7 +280,8 @@ def run_simulation(
     # Load model and create controller
     model = mujoco.MjModel.from_xml_path(scene_path)
     data = mujoco.MjData(model)
-    controller = BartenderController(model, data, scene_path)
+    controller = BartenderController(model, data, scene_path,
+                                     control_every_n_steps=control_every_n_steps)
 
     # Create ghost renderer to show goal positions
     ghost_renderer = GhostRenderer(model, controller.goals)
@@ -330,6 +333,7 @@ def run_simulation(
         print(f"[Recorder]   Scene: {scene_path}")
         print(f"[Recorder]   Goals: {goal_names}")
         print(f"[Recorder]   Timeout: {timeout_sec}s (wall-clock)")
+        print(f"[Recorder]   Control every: {control_every_n_steps} steps")
         if multi_cam:
             print(f"[Recorder]   Output: {output_path} ({output_width}x{output_height} @ {fps}fps) [2x2 multi-cam]")
         else:
@@ -338,6 +342,7 @@ def run_simulation(
 
     # Main simulation loop
     step_count = 0
+    control_step_counter = 0
     last_goal_index = 0
     last_progress_update = 0
     interrupted = False
@@ -376,8 +381,11 @@ def run_simulation(
                 goals_completed = controller.current_goal_index
                 last_goal_index = controller.current_goal_index
 
-            # Execute control step
-            controller.execute_step()
+            # Execute control step (only compute MPPI every N steps)
+            if control_step_counter % control_every_n_steps == 0:
+                controller.execute_step()
+            control_step_counter += 1
+
             mujoco.mj_step(model, data)
             step_count += 1
 
@@ -460,8 +468,8 @@ Examples:
 
     parser.add_argument(
         '--scene', '-s',
-        default='scenes/bartender_scene.xml',
-        help='Path to MuJoCo scene XML (default: scenes/bartender_scene.xml)'
+        default='scenes/bartender_scene_v2.xml',
+        help='Path to MuJoCo scene XML (default: scenes/bartender_scene_v2.xml)'
     )
     parser.add_argument(
         '--goals', '-g',
@@ -513,6 +521,12 @@ Examples:
         action='store_true',
         help='Suppress progress output'
     )
+    parser.add_argument(
+        '--control-every-n-steps', '-n',
+        type=int,
+        default=10,
+        help='Run MPPI every N simulation steps (default: 10, matching main.py)'
+    )
 
     args = parser.parse_args()
 
@@ -533,6 +547,7 @@ Examples:
             camera_name=args.camera,
             multi_cam=args.multi_cam,
             verbose=not args.quiet,
+            control_every_n_steps=args.control_every_n_steps,
         )
 
         # Exit with appropriate code

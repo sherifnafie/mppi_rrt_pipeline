@@ -27,54 +27,206 @@ def disable_mppi_debug() -> None:
     mppi_core.DEBUG_ENABLED = False
 
 
+def print_run_header(
+    title: str,
+    scene: str,
+    start_goal: str,
+    goal: str,
+    horizons: list,
+    rollouts: list,
+    fixed_rollouts: int,
+    fixed_horizon: int,
+    trials: int,
+    skip_preview: bool = False,
+) -> None:
+    """Print a summary header for the metrics run."""
+    # Calculate total simulations
+    preview_trials = min(2, trials) if not skip_preview else 0
+    preview_points = 4 if not skip_preview else 0  # 2 horizons + 2 rollouts
+    full_points = len(horizons) + len(rollouts)
+
+    total_sims = preview_points * preview_trials + full_points * trials
+
+    print()
+    print("=" * 60)
+    print(f"  {title}")
+    print("=" * 60)
+    print(f"  Scene:    {scene}")
+    print(f"  Goal:     {start_goal} -> {goal}")
+    print(f"  Horizons: {horizons} (fixed rollouts={fixed_rollouts})")
+    print(f"  Rollouts: {rollouts} (fixed horizon={fixed_horizon})")
+    print(f"  Trials:   {trials} per config")
+    print(f"  Total:    ~{total_sims} simulations")
+    print("=" * 60)
+    print()
+
+
+class PhaseTracker:
+    """Track phases of a multi-step process."""
+
+    def __init__(self, phases: list):
+        self.phases = phases
+        self.total = len(phases)
+        self.current = 0
+        self.start_time = time.perf_counter()
+        self.phase_times = []
+
+    def start_phase(self, phase_name: str) -> None:
+        """Start a new phase."""
+        self.current += 1
+        print(f"\n[{self.current}/{self.total}] {phase_name}")
+
+    def skip_phase(self, phase_name: str) -> None:
+        """Mark a phase as skipped."""
+        self.current += 1
+        print(f"\n[{self.current}/{self.total}] {phase_name} (skipped)")
+
+    def finish(self) -> None:
+        """Print final summary."""
+        elapsed = time.perf_counter() - self.start_time
+        elapsed_str = ProgressBar._format_time(elapsed)
+        print()
+        print("=" * 60)
+        print(f"  Completed in {elapsed_str}")
+        print("=" * 60)
+        print()
+
+
 class ProgressBar:
-    """Simple progress bar with rate, ETA, and optional status."""
+    """Progress bar with human-readable time, rate, ETA, and trial tracking.
+
+    Uses ANSI escape codes to handle interruptions from other print statements.
+    """
+
+    # ANSI escape codes
+    CLEAR_LINE = "\033[2K"  # Clear entire line
+    MOVE_UP = "\033[A"      # Move cursor up one line
+    HIDE_CURSOR = "\033[?25l"
+    SHOW_CURSOR = "\033[?25h"
 
     def __init__(
         self,
         total: int,
         label: str = "",
-        width: int = 24,
+        width: int = 20,
         unit: str = "it",
+        num_trials: int = 1,
     ) -> None:
         self.total = max(int(total), 1)
         self.label = label
         self.width = max(int(width), 8)
         self.unit = unit
+        self.num_trials = max(int(num_trials), 1)
         self.start = time.perf_counter()
         self.current = 0
+        self.current_trial = 0
         self.status = ""
+        self._displayed = False  # Track if we've printed at least once
+
+    @staticmethod
+    def _format_time(seconds: float) -> str:
+        """Format seconds into human-readable string."""
+        if not np.isfinite(seconds) or seconds < 0:
+            return "--:--"
+        if seconds < 60:
+            return f"{seconds:.0f}s"
+        elif seconds < 3600:
+            m, s = divmod(int(seconds), 60)
+            return f"{m}m{s:02d}s"
+        else:
+            h, rem = divmod(int(seconds), 3600)
+            m, s = divmod(rem, 60)
+            return f"{h}h{m:02d}m"
 
     def _format_bar(self) -> str:
         filled = int(self.width * (self.current / self.total))
-        return "[" + "#" * filled + "-" * (self.width - filled) + "]"
+        return "[" + "█" * filled + "░" * (self.width - filled) + "]"
+
+    def _format_rate(self, elapsed: float) -> str:
+        """Format rate - show time/item when slow, items/time when fast."""
+        if self.current == 0 or elapsed <= 0:
+            return "-- "
+        rate = self.current / elapsed
+        if rate >= 1.0:
+            return f"{rate:.1f}/s"
+        else:
+            # Show seconds per item when rate < 1
+            sec_per_item = elapsed / self.current
+            if sec_per_item < 60:
+                return f"{sec_per_item:.0f}s/{self.unit}"
+            elif sec_per_item < 3600:
+                return f"{sec_per_item/60:.1f}m/{self.unit}"
+            else:
+                return f"{sec_per_item/3600:.1f}h/{self.unit}"
 
     def set_status(self, status: str) -> None:
         self.status = status or ""
 
-    def update(self, current: int, status: Optional[str] = None) -> None:
+    def set_trial(self, trial: int) -> None:
+        """Set current trial number (0-indexed)."""
+        self.current_trial = trial
+
+    def update(self, current: int, status: Optional[str] = None, trial: Optional[int] = None) -> None:
         if status is not None:
             self.set_status(status)
+        if trial is not None:
+            self.set_trial(trial)
         self.current = min(int(current), self.total)
         elapsed = time.perf_counter() - self.start
-        rate = self.current / elapsed if elapsed > 0 else 0.0
-        remaining = (self.total - self.current) / rate if rate > 0 else float("inf")
-        eta = f"{remaining:6.1f}s" if np.isfinite(remaining) else "  --.-s"
-        percent = 100.0 * self.current / self.total
+
+        # Calculate ETA based on total work (points × trials)
+        total_work = self.total * self.num_trials
+        completed_work = self.current * self.num_trials + self.current_trial
+        if completed_work > 0:
+            time_per_work = elapsed / completed_work
+            remaining_work = total_work - completed_work
+            remaining = time_per_work * remaining_work
+        else:
+            remaining = float("inf")
+
+        # Build progress line
         bar = self._format_bar()
+        rate_str = self._format_rate(elapsed)
+        elapsed_str = self._format_time(elapsed)
+        eta_str = self._format_time(remaining)
+
         label = f"{self.label} " if self.label else ""
-        status = f" | {self.status}" if self.status else ""
-        msg = (
-            f"\r{label}{bar} {percent:5.1f}% ({self.current}/{self.total} {self.unit}) | "
-            f"{rate:5.2f} {self.unit}/s | ETA {eta}{status}"
+
+        # Trial indicator
+        if self.num_trials > 1:
+            trial_str = f" t{self.current_trial + 1}/{self.num_trials}"
+        else:
+            trial_str = ""
+
+        status_str = f" {self.status}" if self.status else ""
+
+        content = (
+            f"{label}{bar} {self.current}/{self.total}{trial_str} | "
+            f"{elapsed_str}<{eta_str} | {rate_str}{status_str}"
         )
-        print(msg, end="", flush=True)
+
+        # If we've displayed before, move up and clear in case of interruption
+        if self._displayed:
+            # Move up one line and clear it, then print fresh
+            print(f"{self.MOVE_UP}{self.CLEAR_LINE}\r{content}", end="", flush=True)
+        else:
+            print(f"{self.CLEAR_LINE}\r{content}", end="", flush=True)
+
+        # Print a newline so interrupting prints go below, then move back up
+        print(flush=True)  # This puts us on a new line
+        self._displayed = True
 
     def advance(self, step: int = 1) -> None:
+        self.current_trial = 0  # Reset trial counter on advance
         self.update(self.current + step)
 
     def close(self) -> None:
-        print()
+        # Move up and clear the progress line, then print final summary
+        elapsed = time.perf_counter() - self.start
+        elapsed_str = self._format_time(elapsed)
+        if self._displayed:
+            print(f"{self.MOVE_UP}{self.CLEAR_LINE}", end="")
+        print(f"{self.label} Done! {self.total} {self.unit} in {elapsed_str}")
 
 
 def load_goals(goal_config_path: str, scene_name: str) -> Dict[str, dict]:

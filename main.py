@@ -20,7 +20,7 @@ data  = mujoco.MjData(model)
 # === CONTROL FREQUENCY ===
 # Run MPPI every N simulation steps (1 = every step, 25 = every 25th step @ 0.1s intervals)
 # Lower = more responsive but slower sim; Higher = faster sim but less responsive
-CONTROL_EVERY_N_STEPS = 10
+CONTROL_EVERY_N_STEPS = 30
 
 # === RRT VISUALIZATION ===
 # Enable real-time RRT tree visualization during planning
