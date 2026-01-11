@@ -74,11 +74,11 @@ def plot_rrt_trees(
         ax.plot(x, y, 'g-', linewidth=2.5, label=f'Path ({len(path)} pts)', zorder=10)
 
         # Draw yaw arrows on path
-        for i in range(0, len(x), max(1, len(x) // 15)):
+        '''for i in range(0, len(x), max(1, len(x) // 15)):
             dx = 0.15 * np.cos(yaw[i])
             dy = 0.15 * np.sin(yaw[i])
             ax.arrow(x[i], y[i], dx, dy, head_width=0.04, head_length=0.02,
-                    fc='orange', ec='orange', zorder=11)
+                    fc='orange', ec='orange', zorder=11)'''
 
     # Plot start and goal markers
     if len(nodes_a) > 0:
@@ -111,7 +111,7 @@ def plot_rrt_trees(
     print(f"{'='*60}\n")
 
     if show:
-        plt.show()
+        plt.show(block=True)
 
     return fig, ax
 
@@ -218,7 +218,7 @@ def plot_rrt_full_analysis(
     print(f"Full RRT analysis saved to: {save_path}")
 
     if show:
-        plt.show()
+        plt.show(block=True)
 
     return fig
 
@@ -318,8 +318,10 @@ def _plot_statistics(ax, planner, path):
     ax.axis('off')
 
     stats = []
-    stats.append(f"Start Tree Nodes: {planner.node_count}")
-    stats.append(f"Goal Tree Nodes: {planner._node_count_b}")
+    #stats.append(f"Start Tree Nodes: {planner.node_count}")
+    stats.append(f"Start Tree Nodes: serving position 1")
+    #stats.append(f"Goal Tree Nodes: {planner._node_count_b}")
+    stats.append(f"Goal Tree Nodes: serving position 2")
     stats.append(f"Total Nodes: {planner.node_count + planner._node_count_b}")
     stats.append("")
     stats.append(f"Connected: {'Yes' if planner._connected else 'No'}")

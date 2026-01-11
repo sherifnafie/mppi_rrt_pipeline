@@ -1196,7 +1196,7 @@ def plot_results(
 
     # --- Plot 1: Success Rate vs Time (top) ---
     ax1 = axes[0]
-    ax1.semilogx(time_budgets, success_rates * 100, 'b-o', linewidth=1.0, markersize=3)
+    ax1.semilogx(time_budgets, success_rates * 100, 'b-', linewidth=1.0)
     ax1.fill_between(time_budgets, 0, success_rates * 100, alpha=0.15, color='blue')
     ax1.set_ylabel('Success Rate (%)')
     ax1.set_ylim([-5, 105])
@@ -1210,17 +1210,18 @@ def plot_results(
     ax2 = axes[1]
     valid_mask = ~np.isnan(plot_costs)
     if np.any(valid_mask):
-        ax2.semilogx(time_budgets[valid_mask], plot_costs[valid_mask], 'r-s', linewidth=1.0, markersize=3)
+        ax2.semilogx(time_budgets[valid_mask], plot_costs[valid_mask], 'r-', linewidth=1.0, label='Mean Cost')
         ax2.fill_between(
             time_budgets[valid_mask],
             plot_costs[valid_mask] - plot_std[valid_mask],
             plot_costs[valid_mask] + plot_std[valid_mask],
-            alpha=0.15, color='red'
+            alpha=0.15, color='red', label=r'($\pm 1\sigma$)'
         )
     ax2.set_xlabel('Planning Time (s)')
     ax2.set_ylabel('Path Cost (m)')
     ax2.grid(True, which='major', alpha=0.4, linewidth=0.3)
     ax2.grid(True, which='minor', alpha=0.2, linewidth=0.2)
+    ax2.legend(loc='upper right', fontsize=6)
 
     fig.tight_layout()
 

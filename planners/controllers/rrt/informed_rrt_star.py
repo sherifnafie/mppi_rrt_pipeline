@@ -1,8 +1,20 @@
 """
 Bidirectional Informed RRT* - Fast path finding with path optimization
+
 Algorithm:
-1. Phase 1 (Bidirectional): Grow two trees (start->goal, goal->start) until connected
-2. Phase 2 (Informed): Once connected, use ellipsoid sampling to optimize the path
+1. Phase 1 (Bidirectional RRT): Grow two trees until connected
+   - Both trees use plain RRT (nearest neighbor only, no rewiring)
+   - No best-parent selection, no near-set computation
+   - Fast exploration to find initial connection
+
+2. Phase 2 (RRT* Optimization): After connection, optimize path
+   - Enable best-parent selection and rewiring on tree A
+   - Use uniform sampling to improve path cost
+   - Early termination when improvement stalls
+
+This two-phase approach ensures:
+- Fast initial path finding (plain RRT is cheaper per node)
+- Meaningful optimization (RRT* operates on complete path cost)
 
 Performance features:
 - KD-tree for O(log n) nearest neighbor queries
@@ -106,7 +118,7 @@ def plot_rrt_path(path: List[dict], title: str = "RRT Path"):
     is_optimal = abs(total_rotation - shortest_rotation) < 10
     print(f"Status: {'✓ OPTIMAL' if is_optimal else '✗ SUBOPTIMAL - check yaw interpolation!'}")
     print(f"{'='*60}\n")
-    plt.show()
+    plt.show(block=True)
 
 logger = logging.getLogger("BiRRT")
 logger.setLevel(logging.INFO)
@@ -128,22 +140,20 @@ class InformedRRTStar:
     def __init__(
         self,
         model,
-        step_size: float = 0.4,
+        step_size: float = 0.20,
         max_iterations: int = 10000,
-        goal_sample_rate: float = 0.15,
         goal_tolerance: float = 0.2,
         max_nodes: int = 15000,
         seed: Optional[int] = None,
         callback: Optional[Callable] = None,
     ):
         """
-        Initialize the Bidirectional Informed RRT* planner.
+        Initialize the Bidirectional RRT* planner with uniform sampling.
 
         Args:
             model: MuJoCo model
             step_size: Maximum extension distance per iteration
             max_iterations: Maximum planning iterations
-            goal_sample_rate: Probability of sampling towards other tree (before connection)
             goal_tolerance: Distance threshold to consider connection between trees
             max_nodes: Maximum number of tree nodes (per tree)
             seed: Random seed for reproducibility
@@ -152,7 +162,6 @@ class InformedRRTStar:
         self.model = model
         self.step_size = step_size
         self.max_iterations = max_iterations
-        self.goal_sample_rate = goal_sample_rate
         self.goal_tolerance = goal_tolerance
         self.max_nodes = max_nodes
         self.rng = np.random.default_rng(seed)
@@ -160,10 +169,10 @@ class InformedRRTStar:
 
         # RRT* parameters
         self.gamma_rrt_star = 5.0
-        self.min_rrt_star_nodes = 30
+        self.min_rrt_star_nodes = 100
 
         # Early termination parameters
-        self._stall_threshold = 1000  # Reasonable wait for improvement
+        self._stall_threshold = 5000  # Reasonable wait for improvement
         self._min_improvement = 0.005  # 0.5% improvement threshold
 
         # MuJoCo collision detection setup
@@ -230,7 +239,7 @@ class InformedRRTStar:
             dense = self._densify_two_points(start, goal, spacing=0.05)
             result = [{"base": s} for s in dense]
             if DEBUG_PLOT_ENABLED:
-                plot_rrt_path(result, title=f"DIRECT: ({start[0]:.1f},{start[1]:.1f}) -> ({goal[0]:.1f},{goal[1]:.1f})")
+                plot_rrt_path(result, title="DIRECT: from start to goal")
             return result
         else:
             # Debug: find where collision occurs
@@ -333,20 +342,20 @@ class InformedRRTStar:
 
         logger.info(f"Path: {len(path)} waypoints -> {len(smoothed)} after smoothing")
 
-        # Densify path using cubic spline interpolation
-        dense = self._densify_path_cubic(smoothed, spacing=0.05)
+        # Densify path using linear interpolation between waypoints
+        dense = self._densify_path_linear(smoothed, spacing=0.05)
 
-        logger.info(f"Path: {len(smoothed)} waypoints -> {len(dense)} after cubic densification")
+        logger.info(f"Path: {len(smoothed)} waypoints -> {len(dense)} after linear densification")
 
         result = [{"base": s} for s in dense]
 
         # Debug: plot the RRT path
         if DEBUG_PLOT_ENABLED:
-            plot_rrt_path(result, title=f"RRT: ({start[0]:.1f},{start[1]:.1f}) -> ({goal[0]:.1f},{goal[1]:.1f})")
+            plot_rrt_path(result, title="RRT: from start to goal")
 
         # Plot tree visualization with ellipsoid (blue=start tree, red=goal tree)
         plot_rrt_trees(self, path=result,
-                      title=f"RRT Trees: ({start[0]:.1f},{start[1]:.1f}) -> ({goal[0]:.1f},{goal[1]:.1f})",
+                      title="RRT Trees: from start to goal",
                       save_path="/tmp/rrt_trees.png")
 
         return result
@@ -381,73 +390,42 @@ class InformedRRTStar:
         self._kdtree_size_b = 0
 
     def _grow_tree_a(self, start, goal):
-        """Grow tree A (from start) towards tree B or goal-biased sample."""
+        """Grow tree A (from start) using uniform random sampling."""
         if self.node_count >= self.max_nodes:
             return
 
-        r = self.rng.random()
-        if r < 0.10:
-            # 10% - sample directly towards goal
-            x_rand = goal.copy()
-        elif r < 0.25 and self._node_count_b > 0:
-            # 15% - sample towards a node in tree B
-            idx = self.rng.integers(0, self._node_count_b)
-            x_rand = self._nodes_b[idx].copy()
-        elif r < 0.40:
-            # 15% - sample along the line from start to goal (corridor bias)
-            t = self.rng.uniform(0, 1)
-            x_rand = start + t * (goal - start)
-            # Add some lateral noise
-            perp = np.array([-(goal[1]-start[1]), goal[0]-start[0], 0])
-            if np.linalg.norm(perp[:2]) > 1e-6:
-                perp = perp / np.linalg.norm(perp[:2]) * self.rng.uniform(-0.5, 0.5)
-                x_rand[:2] += perp[:2]
-            x_rand[2] = self._wrap(x_rand[2])
-        else:
-            # 60% - uniform random sampling
-            margin = 3.0
-            low = np.minimum(start, goal) - margin
-            high = np.maximum(start, goal) + margin
-            low[2], high[2] = -np.pi, np.pi
-            x_rand = self.rng.uniform(low, high)
+        # 100% uniform random sampling
+        margin = 3.0
+        low = np.minimum(start, goal) - margin
+        high = np.maximum(start, goal) + margin
+        low[2], high[2] = -np.pi, np.pi
+        x_rand = self.rng.uniform(low, high)
 
         self._extend_tree_a(x_rand)
 
     def _grow_tree_b(self, start, goal):
-        """Grow tree B (from goal) towards tree A or start-biased sample."""
+        """Grow tree B (from goal) using uniform random sampling."""
         if self._node_count_b >= self.max_nodes:
             return
 
-        r = self.rng.random()
-        if r < 0.10:
-            # 10% - sample directly towards start
-            x_rand = start.copy()
-        elif r < 0.25 and self.node_count > 0:
-            # 15% - sample towards a node in tree A
-            idx = self.rng.integers(0, self.node_count)
-            x_rand = self.nodes[idx].copy()
-        elif r < 0.40:
-            # 15% - sample along the line from goal to start (corridor bias)
-            t = self.rng.uniform(0, 1)
-            x_rand = goal + t * (start - goal)
-            # Add some lateral noise
-            perp = np.array([-(start[1]-goal[1]), start[0]-goal[0], 0])
-            if np.linalg.norm(perp[:2]) > 1e-6:
-                perp = perp / np.linalg.norm(perp[:2]) * self.rng.uniform(-0.5, 0.5)
-                x_rand[:2] += perp[:2]
-            x_rand[2] = self._wrap(x_rand[2])
-        else:
-            # 60% - uniform random sampling
-            margin = 3.0
-            low = np.minimum(start, goal) - margin
-            high = np.maximum(start, goal) + margin
-            low[2], high[2] = -np.pi, np.pi
-            x_rand = self.rng.uniform(low, high)
+        # 100% uniform random sampling
+        margin = 3.0
+        low = np.minimum(start, goal) - margin
+        high = np.maximum(start, goal) + margin
+        low[2], high[2] = -np.pi, np.pi
+        x_rand = self.rng.uniform(low, high)
 
         self._extend_tree_b(x_rand)
 
-    def _extend_tree_a(self, x_rand):
-        """Extend tree A towards x_rand."""
+    def _extend_tree_a(self, x_rand, use_rrt_star=False):
+        """
+        Extend tree A towards x_rand.
+
+        Args:
+            x_rand: Random sample to extend towards
+            use_rrt_star: If True, use best-parent selection and rewiring (RRT*).
+                          If False, just use nearest neighbor (plain RRT).
+        """
         nearest_idx = self._nearest_a(x_rand)
         x_nearest = self.nodes[nearest_idx]
         x_new = self._steer(x_nearest, x_rand)
@@ -457,18 +435,29 @@ class InformedRRTStar:
             self.nodes[new_idx] = x_new
             self.children[new_idx] = []
 
-            near_indices = self._near_a(x_new, new_idx)
-            parent_idx, new_cost = self._choose_parent_a(x_new, nearest_idx, near_indices)
+            if use_rrt_star:
+                # RRT* mode: best-parent selection and rewiring
+                near_indices = self._near_a(x_new, new_idx)
+                parent_idx, new_cost = self._choose_parent_a(x_new, nearest_idx, near_indices)
+            else:
+                # Plain RRT mode: just use nearest neighbor as parent
+                parent_idx = nearest_idx
+                new_cost = self.costs[nearest_idx] + self._distance(x_nearest, x_new)
 
             self.parents[new_idx] = parent_idx
             self.costs[new_idx] = new_cost
             self.children[parent_idx].append(new_idx)
             self.node_count += 1
 
-            self._rewire_a(new_idx, near_indices)
+            if use_rrt_star:
+                self._rewire_a(new_idx, near_indices)
 
     def _extend_tree_b(self, x_rand):
-        """Extend tree B towards x_rand with adaptive step size for tight spaces."""
+        """
+        Extend tree B towards x_rand with adaptive step size for tight spaces.
+        Always uses plain RRT mode (nearest neighbor only, no rewiring).
+        Tree B is only used during pre-connection phase.
+        """
         nearest_idx = self._nearest_b(x_rand)
         x_nearest = self._nodes_b[nearest_idx]
         x_new = self._steer(x_nearest, x_rand)
@@ -490,20 +479,22 @@ class InformedRRTStar:
         return False
 
     def _add_node_to_tree_b(self, x_new, nearest_idx):
-        """Helper to add a node to tree B."""
+        """
+        Helper to add a node to tree B.
+        Uses plain RRT mode (nearest neighbor only, no rewiring).
+        """
         new_idx = self._node_count_b
         self._nodes_b[new_idx] = x_new
         self._children_b[new_idx] = []
 
-        near_indices = self._near_b(x_new, new_idx)
-        parent_idx, new_cost = self._choose_parent_b(x_new, nearest_idx, near_indices)
+        # Plain RRT mode: just use nearest neighbor as parent (no best-parent, no rewiring)
+        parent_idx = nearest_idx
+        new_cost = self._costs_b[nearest_idx] + self._distance(self._nodes_b[nearest_idx], x_new)
 
         self._parents_b[new_idx] = parent_idx
         self._costs_b[new_idx] = new_cost
         self._children_b[parent_idx].append(new_idx)
         self._node_count_b += 1
-
-        self._rewire_b(new_idx, near_indices)
 
     def _try_connect_trees(self):
         """Try to connect the two trees by finding close node pairs."""
@@ -569,27 +560,23 @@ class InformedRRTStar:
         if self.node_count > 0:
             self.goal_nodes.append(self.node_count - 1)
 
-    def _grow_tree_informed(self, start, goal, c_best, c_min):
-        """Grow tree A using informed ellipsoid sampling (after connection)."""
+    def _grow_tree_informed(self, start, goal, _c_best, _c_min):
+        """
+        Grow tree A using uniform random sampling (after connection).
+        Uses RRT* mode: best-parent selection and rewiring enabled.
+        """
         if self.node_count >= self.max_nodes:
             return
 
-        r = self.rng.random()
-        if r < 0.3:
-            # 30% - sample near the straight line (aggressive shortcutting bias)
-            t = self.rng.uniform(0, 1)
-            x_rand = start + t * (goal - start)
-            # Small lateral noise - focused on the corridor
-            perp = np.array([-(goal[1]-start[1]), goal[0]-start[0], 0])
-            if np.linalg.norm(perp[:2]) > 1e-6:
-                perp = perp / np.linalg.norm(perp[:2]) * self.rng.uniform(-0.3, 0.3)
-                x_rand[:2] += perp[:2]
-            x_rand[2] = self._wrap(start[2] + t * self._wrap(goal[2] - start[2]) + self.rng.uniform(-0.2, 0.2))
-        else:
-            # 70% - ellipsoid sampling
-            x_rand = self._sample_ellipsoid(start, goal, c_best, c_min)
+        # 100% uniform random sampling
+        margin = 3.0
+        low = np.minimum(start, goal) - margin
+        high = np.maximum(start, goal) + margin
+        low[2], high[2] = -np.pi, np.pi
+        x_rand = self.rng.uniform(low, high)
 
-        self._extend_tree_a(x_rand)
+        # After connection: use RRT* mode for path optimization
+        self._extend_tree_a(x_rand, use_rrt_star=True)
 
         # Check if new node can reach goal better
         new_idx = self.node_count - 1
@@ -969,6 +956,66 @@ class InformedRRTStar:
                 return path
 
         return smoothed
+
+    def _densify_path_linear(self, path, spacing=0.05):
+        """
+        Densify a sparse path using linear interpolation between consecutive waypoints.
+
+        This creates a piecewise-linear trajectory that:
+        1. Passes EXACTLY through all RRT waypoints
+        2. Uses straight-line interpolation between consecutive waypoints
+        3. Does NOT deviate from the RRT-sampled path (no curves)
+
+        Args:
+            path: numpy array of shape (n, 3) with [x, y, yaw] waypoints
+            spacing: desired distance between output waypoints (meters)
+
+        Returns:
+            Dense path as numpy array of shape (m, 3) with CONTINUOUS (unwrapped) yaw
+        """
+        if len(path) <= 1:
+            return path
+
+        path = np.array(path)
+        n = len(path)
+
+        # For 2 waypoints, use the existing linear densification
+        if n == 2:
+            return self._densify_two_points(path[0], path[1], spacing)
+
+        # Unwrap yaw angles to make them continuous (avoid jumps at ±π)
+        path_continuous = path.copy()
+        path_continuous[:, 2] = self._unwrap_angles(path[:, 2])
+
+        # Build dense path segment by segment using linear interpolation
+        dense_points = []
+
+        for i in range(n - 1):
+            p0 = path_continuous[i]
+            p1 = path_continuous[i + 1]
+
+            # Compute segment length for determining number of samples
+            segment_length = np.linalg.norm(p1[:2] - p0[:2])
+            num_segment_points = max(2, int(segment_length / spacing) + 1)
+
+            # Don't include endpoint (will be start of next segment) except for last segment
+            if i < n - 2:
+                t_values = np.linspace(0, 1, num_segment_points)[:-1]
+            else:
+                t_values = np.linspace(0, 1, num_segment_points)
+
+            for t in t_values:
+                # Linear interpolation
+                point = p0 + t * (p1 - p0)
+                dense_points.append(point)
+
+        dense_path = np.array(dense_points)
+
+        # Ensure exact start and end points
+        dense_path[0] = path_continuous[0]
+        dense_path[-1] = path_continuous[-1]
+
+        return dense_path
 
     def _densify_path_cubic(self, path, spacing=0.05):
         """
