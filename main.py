@@ -20,11 +20,11 @@ data  = mujoco.MjData(model)
 # === CONTROL FREQUENCY ===
 # Run MPPI every N simulation steps (1 = every step, 25 = every 25th step @ 0.1s intervals)
 # Lower = more responsive but slower sim; Higher = faster sim but less responsive
-CONTROL_EVERY_N_STEPS = 30
+CONTROL_EVERY_N_STEPS = 5
 
 # === RRT VISUALIZATION ===
 # Enable real-time RRT tree visualization during planning
-ENABLE_RRT_VISUALIZATION = False
+ENABLE_RRT_VISUALIZATION = True
 
 controller = BartenderController(model, data, model_name,
                                  control_every_n_steps=CONTROL_EVERY_N_STEPS)
@@ -67,7 +67,7 @@ with mujoco.viewer.launch_passive(model, data, key_callback=handle_key) as viewe
     controller.global_planner.set_rrt_callback(rrt_visualization_callback)
 
     # Plan to goals (RRT tree will be visualized in real-time)
-    controller.plan_to_goals(["serving_position2", "serving_position1", "serving_position3"])
+    controller.plan_to_goals(["serving_position2", "serving_position1", "serving_position4", "serving_position5", "serving_position3"])
 
     # Clear RRT tree after planning (keep only final path markers)
     rrt_overlay._tree = None

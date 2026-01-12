@@ -3,7 +3,7 @@ import mujoco.viewer
 import numpy as np
 
 # Load model
-model = mujoco.MjModel.from_xml_path("scenes/bartender_scene.xml")
+model = mujoco.MjModel.from_xml_path("scenes/bartender_scene_v2.xml")
 data = mujoco.MjData(model)
 
 # Instructions:

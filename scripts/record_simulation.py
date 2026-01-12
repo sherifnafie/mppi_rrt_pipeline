@@ -168,12 +168,15 @@ def get_multi_cam_configs():
     """
     # Center point to look at (approximate scene center)
     center = [0.0, 0.0, 0.5]
+    # Shifted center for side/top/iso views (positive x)
+    center_shifted = [1.6, 0.0, 1.6]
+    center_shifted_side = [2.4, 0.0, 2.4]
 
     return [
-        ("front", 180, -20, 6.0, center),      # Front view
-        ("side", 90, -20, 6.0, center),        # Side view (right)
-        ("top", 180, -89, 8.0, center),        # Top-down view
-        ("iso", 135, -30, 7.0, center),        # Isometric view
+        ("front", 180, -20, 10.0, center),            # Front view
+        ("side", 90, -5, 7.5, center_shifted_side),       # Side view (right)
+        ("top", 180, -89, 7.5, center_shifted),       # Top-down view
+        ("iso", 135, -10, 7.0, center_shifted),       # Isometric view
     ]
 
 
@@ -254,7 +257,7 @@ def run_simulation(
     camera_name=None,
     multi_cam=False,
     verbose=True,
-    control_every_n_steps=10,
+    control_every_n_steps=30,
 ):
     """
     Run simulation and record to MP4.
@@ -270,7 +273,7 @@ def run_simulation(
         camera_name: Optional camera name from scene XML
         multi_cam: If True, render 2x2 grid of multiple camera angles
         verbose: Print progress updates
-        control_every_n_steps: Run MPPI every N simulation steps (default: 10)
+        control_every_n_steps: Run MPPI every N simulation steps (default: 30)
 
     Returns:
         dict with statistics about the recording
@@ -460,7 +463,7 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  %(prog)s --goals serving_position3 serving_position2 serving_position1
+  %(prog)s --goals serving_position2 serving_position1 serving_position4 serving_position5 serving_position3 --timeout 120 --output my_simulation.mp4 --scene scenes/bartender_scene_v2.xml
   %(prog)s --goals serving_position1 --timeout 30 --output recording.mp4
   %(prog)s --scene scenes/simple_scene.xml --goals serving_position
         """
@@ -525,7 +528,7 @@ Examples:
         '--control-every-n-steps', '-n',
         type=int,
         default=10,
-        help='Run MPPI every N simulation steps (default: 10, matching main.py)'
+        help='Run MPPI every N simulation steps (default: 30, matching main.py)'
     )
 
     args = parser.parse_args()
