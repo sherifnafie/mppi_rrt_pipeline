@@ -42,7 +42,7 @@ DEFAULT_ROLLOUTS = [256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096]
 DEFAULT_REPEATS = 3
 DEFAULT_FIXED_ROLLOUTS = 2048
 DEFAULT_FIXED_HORIZON = 32
-DEFAULT_MAX_SIM_TIME = 20.0
+DEFAULT_MAX_SIM_TIME = 40.0
 
 
 def extract_global_xy(path):
@@ -74,6 +74,7 @@ def run_mse_sweep(
     sweep_label,
 ):
     mses = []
+    mse_stds = []
     success_counts = []
     total = len(values)
     bar = ProgressBar(total, label=sweep_label, unit="pt", num_trials=trials)
@@ -107,43 +108,88 @@ def run_mse_sweep(
                 check_goal=True,
                 wait_for_arm=wait_for_arm,
             )
-            actual_xy = result["base_path"]
-            mse = compute_path_mse(actual_xy, global_xy, num_samples=num_samples)
-            trial_mses.append(mse)
             if result["success"]:
                 successes += 1
+                actual_xy = result["base_path"]
+                mse = compute_path_mse(actual_xy, global_xy, num_samples=num_samples)
+            else:
+                mse = float("nan")
+            trial_mses.append(mse)
 
-        mses.append(float(np.nanmean(trial_mses)))
+        trial_mses_arr = np.asarray(trial_mses, dtype=float)
+        valid = np.isfinite(trial_mses_arr)
+        if np.any(valid):
+            mses.append(float(np.mean(trial_mses_arr[valid])))
+            mse_stds.append(float(np.std(trial_mses_arr[valid])))
+        else:
+            mses.append(float("nan"))
+            mse_stds.append(float("nan"))
         success_counts.append(successes)
         bar.advance()
     bar.close()
-    return mses, success_counts
+    return mses, mse_stds, success_counts
 
 
 def plot_mse(
     horizons,
     horizon_mses,
+    horizon_stds,
+    horizon_failure_rates,
     rollouts,
     rollout_mses,
+    rollout_stds,
+    rollout_failure_rates,
     fixed_rollouts,
     fixed_horizon,
     output_path,
     title_suffix,
 ):
+    def _bar_width(values):
+        values = np.asarray(values, dtype=float)
+        if values.size < 2:
+            return 1.0
+        diffs = np.diff(np.sort(values))
+        diffs = diffs[diffs > 0]
+        if diffs.size == 0:
+            return 1.0
+        return float(np.min(diffs)) * 0.6
+
+    def _add_failure_bars(ax, xvals, failure_rates):
+        ax2 = ax.twinx()
+        ax2.bar(
+            xvals,
+            np.asarray(failure_rates) * 100.0,
+            width=_bar_width(xvals),
+            color="tab:gray",
+            alpha=0.2,
+        )
+        ax2.set_ylim(0, 100)
+        ax2.set_yticks([])
+        ax2.set_ylabel("")
+        ax2.tick_params(right=False)
+        ax2.spines["right"].set_visible(False)
+        ax2.grid(False)
+
     fig, axes = plt.subplots(2, 1, figsize=IEEE_FIGSIZE)
 
-    axes[0].plot(horizons, horizon_mses, marker="o")
+    axes[0].errorbar(horizons, horizon_mses, yerr=horizon_stds, marker="o")
     axes[0].set_xlabel("Horizon length (steps)")
     axes[0].set_ylabel("Path MSE (m^2)")
     suffix = title_suffix or ""
     axes[0].set_title(f"Fixed rollouts = {fixed_rollouts}{suffix}")
     axes[0].grid(True, linestyle="--", linewidth=0.4, alpha=0.4)
 
-    axes[1].plot(rollouts, rollout_mses, marker="o", color="tab:red")
+    if horizon_failure_rates is not None:
+        _add_failure_bars(axes[0], horizons, horizon_failure_rates)
+
+    axes[1].errorbar(rollouts, rollout_mses, yerr=rollout_stds, marker="o", color="tab:red")
     axes[1].set_xlabel("Number of rollouts")
     axes[1].set_ylabel("Path MSE (m^2)")
     axes[1].set_title(f"Fixed horizon = {fixed_horizon}{suffix}")
     axes[1].grid(True, linestyle="--", linewidth=0.4, alpha=0.4)
+
+    if rollout_failure_rates is not None:
+        _add_failure_bars(axes[1], rollouts, rollout_failure_rates)
 
     fig.tight_layout(pad=0.6)
     fig.savefig(output_path, dpi=150)
@@ -208,7 +254,7 @@ def main() -> None:
         preview_rollouts = [args.rollouts[0], args.rollouts[-1]] if len(args.rollouts) >= 2 else args.rollouts
         preview_trials = min(2, args.trials)
 
-        preview_horizon_mses, _ = run_mse_sweep(
+        preview_horizon_mses, preview_horizon_stds, preview_horizon_success = run_mse_sweep(
             model,
             path,
             global_xy,
@@ -225,7 +271,7 @@ def main() -> None:
             num_samples=min(args.mse_samples, 100),
             sweep_label="  Horizons",
         )
-        preview_rollout_mses, _ = run_mse_sweep(
+        preview_rollout_mses, preview_rollout_stds, preview_rollout_success = run_mse_sweep(
             model,
             path,
             global_xy,
@@ -243,12 +289,23 @@ def main() -> None:
             sweep_label="  Rollouts",
         )
 
+        preview_horizon_failure_rates = [
+            1.0 - (count / max(preview_trials, 1)) for count in preview_horizon_success
+        ]
+        preview_rollout_failure_rates = [
+            1.0 - (count / max(preview_trials, 1)) for count in preview_rollout_success
+        ]
+
         preview_path = os.path.join(args.output_dir, "preview_path_mse.png")
         plot_mse(
             preview_horizons,
             preview_horizon_mses,
+            preview_horizon_stds,
+            preview_horizon_failure_rates,
             preview_rollouts,
             preview_rollout_mses,
+            preview_rollout_stds,
+            preview_rollout_failure_rates,
             args.fixed_rollouts,
             args.fixed_horizon,
             preview_path,
@@ -260,7 +317,7 @@ def main() -> None:
 
     # Phase 3: Full horizon sweep
     tracker.start_phase(f"Horizon sweep ({len(args.horizons)} points x {args.trials} trials)")
-    horizon_mses, horizon_success = run_mse_sweep(
+    horizon_mses, horizon_stds, horizon_success = run_mse_sweep(
         model,
         path,
         global_xy,
@@ -280,7 +337,7 @@ def main() -> None:
 
     # Phase 4: Full rollout sweep
     tracker.start_phase(f"Rollout sweep ({len(args.rollouts)} points x {args.trials} trials)")
-    rollout_mses, rollout_success = run_mse_sweep(
+    rollout_mses, rollout_stds, rollout_success = run_mse_sweep(
         model,
         path,
         global_xy,
@@ -301,11 +358,17 @@ def main() -> None:
     # Phase 5: Save results
     tracker.start_phase("Saving results")
     output_plot = os.path.join(args.output_dir, "path_mse.png")
+    horizon_failure_rates = [1.0 - (count / max(args.trials, 1)) for count in horizon_success]
+    rollout_failure_rates = [1.0 - (count / max(args.trials, 1)) for count in rollout_success]
     plot_mse(
         args.horizons,
         horizon_mses,
+        horizon_stds,
+        horizon_failure_rates,
         args.rollouts,
         rollout_mses,
+        rollout_stds,
+        rollout_failure_rates,
         args.fixed_rollouts,
         args.fixed_horizon,
         output_plot,
@@ -320,8 +383,12 @@ def main() -> None:
         fixed_horizon=int(args.fixed_horizon),
         horizon_mse=np.array(horizon_mses),
         rollout_mse=np.array(rollout_mses),
+        horizon_mse_std=np.array(horizon_stds),
+        rollout_mse_std=np.array(rollout_stds),
         horizon_success_counts=np.array(horizon_success),
         rollout_success_counts=np.array(rollout_success),
+        horizon_success_rates=np.array([c / max(args.trials, 1) for c in horizon_success]),
+        rollout_success_rates=np.array([c / max(args.trials, 1) for c in rollout_success]),
         trials=int(args.trials),
         max_sim_time=float(args.max_sim_time),
         mse_samples=int(args.mse_samples),

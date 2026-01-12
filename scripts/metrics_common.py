@@ -284,30 +284,9 @@ def apply_control(
     control = np.asarray(control).flatten()
     ctrl = np.zeros(model.nu)
 
-    base_len = min(3, control.shape[0])
-    ctrl[:base_len] = control[:base_len]
-
-    pos_ctrl_len = min(model.nu - 3, control.shape[0] - base_len)
-    if pos_ctrl_len > 0:
-        current_qpos = data.qpos[3 : 3 + pos_ctrl_len]
-        arm_velocity = control[base_len : base_len + pos_ctrl_len]
-        control_dt = model.opt.timestep * control_every_n_steps
-
-        arm_actuator_ids = np.arange(base_len, base_len + pos_ctrl_len)
-        position_delta = arm_velocity * control_dt
-
-        for i, act_id in enumerate(arm_actuator_ids):
-            jnt_id = model.actuator_trnid[act_id, 0]
-            damping = model.dof_damping[jnt_id]
-            kp = model.actuator_gainprm[act_id, 0]
-
-            if kp > 0 and damping > 0:
-                tau = damping / kp
-                exp_factor = np.exp(-control_dt / tau)
-                compensation = 1.0 / max(1.0 - exp_factor, 0.01)
-                position_delta[i] *= compensation
-
-        ctrl[3 : 3 + pos_ctrl_len] = current_qpos + position_delta
+    count = min(model.nu, control.shape[0])
+    if count > 0:
+        ctrl[:count] = control[:count]
 
     low = model.actuator_ctrlrange[:, 0]
     high = model.actuator_ctrlrange[:, 1]

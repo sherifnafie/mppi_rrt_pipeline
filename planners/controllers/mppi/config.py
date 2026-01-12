@@ -12,7 +12,7 @@ BASE_DOFS = 3
 @dataclass
 class MPPIConfig:
     horizon: int = 32
-    num_samples: int = 8192
+    num_samples: int = 2048
     temperature: float = 30.0
     noise_sigma: Union[float, Sequence[float], np.ndarray] = field(
         default_factory=lambda: np.array([
