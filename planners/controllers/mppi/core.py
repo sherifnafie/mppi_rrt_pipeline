@@ -69,10 +69,11 @@ class MPPI:
         self.nu = model.nu
         self.rng = jax.random.PRNGKey(seed)
 
-        # Override tucked pose from model custom numeric if provided.
-        tucked_from_model = self._load_tucked_pose_from_model()
-        if tucked_from_model is not None and tucked_from_model.size > 0:
-            self.cfg.tucked_arm_pose = tucked_from_model
+        # Override tucked pose from model custom numeric only if config didn't specify one.
+        if self.cfg.tucked_arm_pose is None:
+            tucked_from_model = self._load_tucked_pose_from_model()
+            if tucked_from_model is not None and tucked_from_model.size > 0:
+                self.cfg.tucked_arm_pose = tucked_from_model
 
         # Setup debug (configured at top of this file)
         if DEBUG_ENABLED:
@@ -119,6 +120,11 @@ class MPPI:
         else:
             self.tucked_arm_pose = jnp.zeros((num_arm_dofs,), dtype=jnp.float32)
         self.arm_pose_weight = float(self.cfg.arm_pose_weight)
+
+        if self.nq > BASE_DOFS and self.arm_pose_weight > 0.0:
+            arm_ctrl_mask = np.asarray(self.active_ctrl_mask[BASE_DOFS:], dtype=float)
+            if arm_ctrl_mask.size > 0 and np.all(arm_ctrl_mask == 0.0):
+                print("[MPPI] Warning: arm_pose_weight > 0 but arm DOFs are inactive; arm pose cost will not affect controls.")
 
         self.desired_speed = float(self.cfg.desired_speed)
         self.path_length = 0.0  # total distance along the current path
