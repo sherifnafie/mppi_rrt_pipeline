@@ -11,14 +11,14 @@ BASE_DOFS = 3
 
 @dataclass
 class MPPIConfig:
-    horizon: int = 192
-    num_samples: int = 128
+    horizon: int = 200
+    num_samples: int = 512
     temperature: float = 2.0
     noise_sigma: Union[float, Sequence[float], np.ndarray] = field(
         default_factory=lambda: np.array([
-            0.25,  # base x vel noise (m/s)   (<< 1.0 to avoid clipping)
-            0.25,  # base y vel noise (m/s)
-            0.50,  # base yaw vel noise (rad/s)
+            1.0,  # base x vel noise (m/s)   (<< 1.0 to avoid clipping)
+            1.0,  # base y vel noise (m/s)
+            0.8,  # base yaw vel noise (rad/s)
             0.15,  # arm joint noise (rad) - repeated to pad to nu
             0.15,
             0.15,
@@ -32,10 +32,10 @@ class MPPIConfig:
     )
 
     control_penalty: float = 0.08
-    collision_penalty: float = 1e4
+    collision_penalty: float = 1e9
     spill_penalty: float = 200.0
-    terminal_weight: float = 80.0
-    desired_speed: float = 0.5  # meters per second along the path
+    terminal_weight: float = 30.0
+    desired_speed: float = 1.0  # meters per second along the path
     active_dofs: Optional[Sequence[int]] = None  # if set, only these qpos (and matching actuators) are used
     ee_body_name: Optional[str] = None  # used for spill/tilt cost; can be None to disable
 
@@ -45,7 +45,7 @@ class MPPIConfig:
     # Higher = stronger path following
     # Note: x,y are in meters, yaw is in radians - may want different weights
     base_tracking_weight: Union[float, Sequence[float]] = field(
-        default_factory=lambda: np.array([6.0, 6.0, 1.5])  # yaw scaled down to reflect rad vs m
+        default_factory=lambda: np.array([60.0, 60.0, 15])  # yaw scaled down to reflect rad vs m
     )
 
     # Arm pose cost: incentivize keeping arm in a tucked/default pose during navigation

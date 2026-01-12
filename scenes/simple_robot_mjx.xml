@@ -10,9 +10,9 @@
     <worldbody>
 
         <body name="base_platform" pos="0.0 -0.3 0.06205" gravcomp="1">
-            <joint name="base_x" type="slide" axis="1 0 0" limited="false" damping="1"/>
-            <joint name="base_y" type="slide" axis="0 1 0" limited="false" damping="1"/>
-            <joint name="base_theta" type="hinge" axis="0 0 1" limited="false" damping="0.5"/>
+            <joint name="base_x" type="slide" axis="1 0 0" limited="false" damping="0"/>
+            <joint name="base_y" type="slide" axis="0 1 0" limited="false" damping="0"/>
+            <joint name="base_theta" type="hinge" axis="0 0 1" limited="false" damping="0"/>
             <geom name="base_box" type="box" size="0.3 0.16 0.05"
                   rgba="0.2 0.4 0.6 1"
                   mass="10"
@@ -56,9 +56,9 @@
         <velocity name="base_y_vel"     joint="base_y"     kv="500" forcerange="-5000 5000" ctrlrange="-10 10"/>
         <velocity name="base_theta_vel" joint="base_theta" kv="300" forcerange="-1000 1000" ctrlrange="-10 10"/>
 
-        <position name="arm_base_position" joint="joint_arm_base" kp="40" kv="0.1" ctrlrange="-3.14 3.14" forcerange="-150 150" />
-        <position name="arm_shoulder_position" joint="joint_arm_shoulder" kp="40" kv="0.1" ctrlrange="-1 1" forcerange="-150 150" />
-        <position name="arm_elbow_position" joint="joint_arm_elbow" kp="40" kv="0.1" ctrlrange="-3.0 1.5" forcerange="-150 150" />
+        <velocity name="arm_base_velocity" joint="joint_arm_base" kv="200" gear="1.0" ctrlrange="-2 2" forcerange="-150 150" />
+        <velocity name="arm_shoulder_velocity" joint="joint_arm_shoulder" kv="200" gear="1.0" ctrlrange="-2 2" forcerange="-150 150" />
+        <velocity name="arm_elbow_velocity" joint="joint_arm_elbow" kv="200" gear="1.0" ctrlrange="-2 2" forcerange="-150 150" />
 
     </actuator>
 </mujoco>

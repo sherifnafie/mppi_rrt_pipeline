@@ -197,45 +197,11 @@ class BartenderController:
         Apply control command to the robot.
         """
         control = np.asarray(control).flatten()
-
         ctrl = np.zeros(self.model.nu)
 
-        # Base actuators (velocity control)
-        base_len = min(3, control.shape[0])
-        ctrl[:base_len] = control[:base_len]
-
-        # Arm actuators (position control): send position targets (current + delta)
-        # MPPI outputs velocity (rad/s), so multiply by control_dt to get position delta.
-        # control_dt = N * simulation_timestep, where N = control_every_n_steps.
-        pos_ctrl_len = min(self.model.nu - 3, control.shape[0] - base_len)
-        if pos_ctrl_len > 0:
-            current_qpos = self.data.qpos[3 : 3 + pos_ctrl_len]
-            arm_velocity = control[base_len : base_len + pos_ctrl_len]
-            control_dt = self.model.opt.timestep * self.control_every_n_steps
-
-            # Damping compensation: position actuators with high joint damping have
-            # first-order lag with time constant tau = damping/kp. The actual position
-            # change is: actual = commanded * (1 - exp(-dt/tau)).
-            # To achieve the intended position change, we scale up the command:
-            # commanded = intended / (1 - exp(-dt/tau))
-            # We compute this per-actuator using the model's damping and actuator gains.
-            arm_actuator_ids = np.arange(base_len, base_len + pos_ctrl_len)
-            position_delta = arm_velocity * control_dt
-
-            for i, act_id in enumerate(arm_actuator_ids):
-                # Get the joint this actuator controls
-                jnt_id = self.model.actuator_trnid[act_id, 0]
-                damping = self.model.dof_damping[jnt_id]
-                kp = self.model.actuator_gainprm[act_id, 0]  # kp is first gain param for position actuator
-
-                if kp > 0 and damping > 0:
-                    tau = damping / kp  # time constant
-                    # Compensation factor: 1 / (1 - exp(-dt/tau))
-                    exp_factor = np.exp(-control_dt / tau)
-                    compensation = 1.0 / max(1.0 - exp_factor, 0.01)  # Clamp to avoid division issues
-                    position_delta[i] *= compensation
-
-            ctrl[3 : 3 + pos_ctrl_len] = current_qpos + position_delta
+        count = min(self.model.nu, control.shape[0])
+        if count > 0:
+            ctrl[:count] = control[:count]
 
         # Clip to actuator ctrl ranges
         low = self.model.actuator_ctrlrange[:, 0]

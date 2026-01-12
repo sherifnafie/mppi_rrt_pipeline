@@ -41,6 +41,9 @@ def build_rollout_fn(
     terminal_weight = jnp.asarray(cfg.terminal_weight, dtype=jnp.float32)
     ee_id = ee_body_id if ee_body_id is not None else -1
 
+    ctrl_low = jnp.asarray(mjx_model.actuator_ctrlrange[:, 0], dtype=jnp.float32)
+    ctrl_high = jnp.asarray(mjx_model.actuator_ctrlrange[:, 1], dtype=jnp.float32)
+
     # Create template data ONCE - will be batched at runtime
     _template_data = mjx.make_data(mjx_model)
 
@@ -105,6 +108,7 @@ def build_rollout_fn(
 
             # Get controls for this timestep: (n_samples, nu)
             ctrl_batch = u_samples[:, t, :] * active_ctrl_mask
+            ctrl_batch = jnp.clip(ctrl_batch, ctrl_low, ctrl_high)
             # Simple kinematic integration (ctrl -> qvel via actuator gear).
             qvel_batch = ctrl_batch * ctrl_to_qvel
             new_qpos = data.qpos + qvel_batch * dt
@@ -193,6 +197,8 @@ def build_rollout_fn_cpu(
     active_ctrl_mask_np = np.asarray(active_ctrl_mask, dtype=float)
     base_w_np = np.asarray(base_cost_weights, dtype=float)
     ctrl_to_qvel_np = np.asarray(ctrl_to_qvel, dtype=float)
+    ctrl_low = np.asarray(model.actuator_ctrlrange[:, 0], dtype=float)
+    ctrl_high = np.asarray(model.actuator_ctrlrange[:, 1], dtype=float)
 
     def interpolate_base(base_path_np: np.ndarray, path_distances: np.ndarray, s: float) -> np.ndarray:
         """
@@ -230,6 +236,7 @@ def build_rollout_fn_cpu(
             cost = 0.0
             for t in range(horizon):
                 ctrl = u_seq[t] * active_ctrl_mask_np
+                ctrl = np.clip(ctrl, ctrl_low, ctrl_high)
                 qvel = ctrl * ctrl_to_qvel_np
 
                 # Simple kinematic integration; avoids dynamic simulation cost.

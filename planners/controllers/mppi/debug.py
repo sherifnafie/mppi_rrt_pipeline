@@ -388,10 +388,13 @@ class MPPIDebug:
         horizon = u_seq.shape[0]
         nu = min(u_seq.shape[1], self.model.nu)
         robot_body_ids = self._get_robot_body_ids(base_id)
+        ctrl_low = self.model.actuator_ctrlrange[:nu, 0]
+        ctrl_high = self.model.actuator_ctrlrange[:nu, 1]
 
         for t in range(horizon):
             # Apply control from this rollout
-            data.ctrl[:nu] = u_seq[t, :nu]
+            ctrl = np.clip(u_seq[t, :nu], ctrl_low, ctrl_high)
+            data.ctrl[:nu] = ctrl
 
             # Step physics
             mujoco.mj_step(self.model, data)
