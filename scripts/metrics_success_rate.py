@@ -36,11 +36,11 @@ IEEE_STYLE = {
 }
 plt.rcParams.update(IEEE_STYLE)
 
-DEFAULT_HORIZONS = [4, 8, 12, 16, 24, 32, 48, 64, 128]
-DEFAULT_ROLLOUTS = [2, 4, 6, 8, 12, 16, 24, 32, 64]
+DEFAULT_HORIZONS = [8, 12, 16, 24, 32, 40, 48, 64]
+DEFAULT_ROLLOUTS = [256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096]
 DEFAULT_REPEATS = 5
-DEFAULT_FIXED_ROLLOUTS = 64
-DEFAULT_FIXED_HORIZON = 128
+DEFAULT_FIXED_ROLLOUTS = 2048
+DEFAULT_FIXED_HORIZON = 32
 DEFAULT_MAX_SIM_TIME = 35.0
 
 
@@ -141,7 +141,7 @@ def main() -> None:
     parser.add_argument("--goal-config", default="config/goals.yaml")
     parser.add_argument("--start-goal", default="serving_position2")
     parser.add_argument("--goal", default="serving_position1")
-    parser.add_argument("--control-every-n-steps", type=int, default=10)
+    parser.add_argument("--control-every-n-steps", type=int, default=30)
     parser.add_argument("--horizons", type=int, nargs="+", default=DEFAULT_HORIZONS)
     parser.add_argument("--rollouts", type=int, nargs="+", default=DEFAULT_ROLLOUTS)
     parser.add_argument("--fixed-rollouts", type=int, default=DEFAULT_FIXED_ROLLOUTS)

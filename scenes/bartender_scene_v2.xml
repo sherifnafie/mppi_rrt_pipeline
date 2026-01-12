@@ -20,6 +20,9 @@
     <!-- Bar Materials -->
     <texture type="2d" name="wood_tex" builtin="flat" rgb1="0.4 0.25 0.1" width="512" height="512"/>
     <material name="bar_base_mat" texture="wood_tex" reflectance="0.1"/>
+
+    <texture type="2d" name="table_wood_tex" builtin="flat" rgb1="0.45 0.28 0.12" width="512" height="512"/>
+    <material name="table_top_mat" texture="table_wood_tex" reflectance="0.1"/>
     
     <texture type="2d" name="marble_tex" builtin="flat" rgb1="0.8 0.8 0.75" width="512" height="512"/>
     <material name="countertop_mat" texture="marble_tex" reflectance="0.6" shininess="0.8"/>
@@ -48,16 +51,22 @@
 
   </asset>
 
+  <default>
+    <default class="obstacle">
+      <geom solref="0.002 1" solimp="0.9 0.95 0.001"/>
+    </default>
+  </default>
+
   <worldbody>
     <light pos="2 2 3" dir="-1 -1 -1" diffuse="0.6 0.6 0.6" specular="0.2 0.2 0.2" directional="true"/>
     <geom name="floor" size="0 0 0.05" type="plane" material="groundplane"/>
 
     <!-- SCENE OFFSET WRAPPER (Center at 1,0) -->
-    <body name="bar_structure" pos="1 0 0">
+    <body name="bar_structure" pos="1 0 0" childclass="obstacle">
       
       <!-- CENTRAL PILLAR -->=
       <body name="center_pillar" pos="2 0 0">
-        <geom type="box" size="0.2 0.2 40" material="pillar_mat" mass="1000"/>
+        <geom type="capsule" size="0.2 40" material="pillar_mat" mass="1000"/>
       </body>
       
       <!-- === OBSTACLES === -->
@@ -130,10 +139,10 @@
         <!-- Table 1: Center Right -->
 
 
-    <body name="table_1" pos="4.5 0 0">
+    <body name="table_1" pos="4.5 0 0" childclass="obstacle">
       <geom type="box" size="0.28 0.28 0.02" material="metal_mat" pos="0 0 0.02" mass="20"/>
       <geom type="box" size="0.04 0.04 0.5" material="metal_mat" pos="0 0 0.52" mass="5"/>
-      <geom type="box" size="0.43 0.43 0.03" material="bar_base_mat" pos="0 0 1.03" mass="10"/>
+      <geom type="box" size="0.43 0.43 0.03" material="table_top_mat" pos="0 0 1.03" mass="10"/>
     </body>
 
 
@@ -143,10 +152,10 @@
     <!-- Table 2: Top Right (Aligned with Rear Bar Stools) -->
 
 
-    <body name="table_2" pos="4.5 2.5 0">
+    <body name="table_2" pos="4.5 2.5 0" childclass="obstacle">
       <geom type="box" size="0.28 0.28 0.02" material="metal_mat" pos="0 0 0.02" mass="20"/>
       <geom type="box" size="0.04 0.04 0.5" material="metal_mat" pos="0 0 0.52" mass="5"/>
-      <geom type="box" size="0.43 0.43 0.03" material="bar_base_mat" pos="0 0 1.03" mass="10"/>
+      <geom type="box" size="0.43 0.43 0.03" material="table_top_mat" pos="0 0 1.03" mass="10"/>
     </body>
 
 
@@ -156,10 +165,10 @@
     <!-- Table 3: Bottom Right (Aligned with Front Bar Stools) -->
 
 
-    <body name="table_3" pos="4.5 -2.5 0">
+    <body name="table_3" pos="4.5 -2.5 0" childclass="obstacle">
       <geom type="box" size="0.28 0.28 0.02" material="metal_mat" pos="0 0 0.02" mass="20"/>
       <geom type="box" size="0.04 0.04 0.5" material="metal_mat" pos="0 0 0.52" mass="5"/>
-      <geom type="box" size="0.43 0.43 0.03" material="bar_base_mat" pos="0 0 1.03" mass="10"/>
+      <geom type="box" size="0.43 0.43 0.03" material="table_top_mat" pos="0 0 1.03" mass="10"/>
     </body>
 
 
@@ -169,10 +178,10 @@
     <!-- Table 4: Far Top (Staggered) -->
 
 
-    <body name="table_4" pos="6.5 1.5 0">
+    <body name="table_4" pos="6.5 1.5 0" childclass="obstacle">
       <geom type="box" size="0.28 0.28 0.02" material="metal_mat" pos="0 0 0.02" mass="20"/>
       <geom type="box" size="0.04 0.04 0.5" material="metal_mat" pos="0 0 0.52" mass="5"/>
-      <geom type="box" size="0.43 0.43 0.03" material="bar_base_mat" pos="0 0 1.03" mass="10"/>
+      <geom type="box" size="0.43 0.43 0.03" material="table_top_mat" pos="0 0 1.03" mass="10"/>
     </body>
 
 
@@ -182,10 +191,10 @@
     <!-- Table 5: Far Bottom (Staggered) -->
 
 
-    <body name="table_5" pos="6.5 -1.5 0">
+    <body name="table_5" pos="6.5 -1.5 0" childclass="obstacle">
       <geom type="box" size="0.28 0.28 0.02" material="metal_mat" pos="0 0 0.02" mass="20"/>
       <geom type="box" size="0.04 0.04 0.5" material="metal_mat" pos="0 0 0.52" mass="5"/>
-      <geom type="box" size="0.43 0.43 0.03" material="bar_base_mat" pos="0 0 1.03" mass="10"/>
+      <geom type="box" size="0.43 0.43 0.03" material="table_top_mat" pos="0 0 1.03" mass="10"/>
     </body>    
 
   </worldbody>

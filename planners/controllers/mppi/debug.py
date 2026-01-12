@@ -13,6 +13,7 @@ Usage:
             controls=True,
         ),
         mujoco_model=model,  # For in-sim visualization
+        control_every_n_steps=1,  # Match rollout visualization to control dt
     )
 
     # In MPPI.compute_control(), call:
@@ -78,6 +79,7 @@ class MPPIDebug:
         self,
         flags: Optional[DebugFlags] = None,
         mujoco_model=None,
+        control_every_n_steps: int = 1,
         history_size: int = 100,
         print_every: int = 1,
     ):
@@ -85,11 +87,13 @@ class MPPIDebug:
         Args:
             flags: Which debug features to enable
             mujoco_model: MuJoCo model for computing FK for visualization
+            control_every_n_steps: Number of sim steps per control (for rollout viz timing)
             history_size: Number of steps to keep in history
             print_every: Print diagnostics every N steps (reduces spam)
         """
         self.flags = flags or DebugFlags()
         self.model = mujoco_model
+        self.control_every_n_steps = max(1, int(control_every_n_steps))
         self.history_size = history_size
         self.print_every = print_every
 
@@ -396,60 +400,61 @@ class MPPIDebug:
             ctrl = np.clip(u_seq[t, :nu], ctrl_low, ctrl_high)
             data.ctrl[:nu] = ctrl
 
-            # Step physics
-            mujoco.mj_step(self.model, data)
+            # Step physics: hold control for N sim steps to match control dt.
+            for _ in range(self.control_every_n_steps):
+                mujoco.mj_step(self.model, data)
 
-            # Record base position
+                # Check for collisions (ignoring ground/floor contacts)
+                if data.ncon > 0:
+                    for i in range(data.ncon):
+                        contact = data.contact[i]
+                        geom1, geom2 = contact.geom1, contact.geom2
+                        body1 = self.model.geom_bodyid[geom1]
+                        body2 = self.model.geom_bodyid[geom2]
+
+                        # Get geom and body names (geom names are more informative for obstacles)
+                        try:
+                            geom1_name = self.model.geom(geom1).name or ""
+                            geom2_name = self.model.geom(geom2).name or ""
+                        except Exception:
+                            geom1_name = ""
+                            geom2_name = ""
+
+                        try:
+                            name1 = self.model.body(body1).name or ""
+                            name2 = self.model.body(body2).name or ""
+                        except Exception:
+                            continue
+
+                        name1_lower = name1.lower()
+                        name2_lower = name2.lower()
+                        geom1_lower = geom1_name.lower()
+                        geom2_lower = geom2_name.lower()
+
+                        # Ignore robot self-contacts; still report world-body contacts using geom names.
+                        name1_ignored = (
+                            geom1_lower in self.IGNORED_COLLISION_GEOMS
+                            or body1 in robot_body_ids
+                            or (not geom1_name and (name1_lower in self.IGNORED_COLLISION_BODIES or not name1))
+                        )
+                        name2_ignored = (
+                            geom2_lower in self.IGNORED_COLLISION_GEOMS
+                            or body2 in robot_body_ids
+                            or (not geom2_name and (name2_lower in self.IGNORED_COLLISION_BODIES or not name2))
+                        )
+
+                        if name1_ignored and name2_ignored:
+                            continue  # Only robot/ground were involved
+
+                        # Record non-ignored geoms/bodies (prefer geom names for obstacles)
+                        if not name1_ignored:
+                            collision_bodies.add(geom1_name or name1)
+                        if not name2_ignored:
+                            collision_bodies.add(geom2_name or name2)
+
+            # Record base position after the control hold
             pos = np.array([data.xpos[base_id, 0], data.xpos[base_id, 1], z_height])
             positions.append(pos)
-
-            # Check for collisions (ignoring ground/floor contacts)
-            if data.ncon > 0:
-                for i in range(data.ncon):
-                    contact = data.contact[i]
-                    geom1, geom2 = contact.geom1, contact.geom2
-                    body1 = self.model.geom_bodyid[geom1]
-                    body2 = self.model.geom_bodyid[geom2]
-
-                    # Get geom and body names (geom names are more informative for obstacles)
-                    try:
-                        geom1_name = self.model.geom(geom1).name or ""
-                        geom2_name = self.model.geom(geom2).name or ""
-                    except Exception:
-                        geom1_name = ""
-                        geom2_name = ""
-
-                    try:
-                        name1 = self.model.body(body1).name or ""
-                        name2 = self.model.body(body2).name or ""
-                    except Exception:
-                        continue
-
-                    name1_lower = name1.lower()
-                    name2_lower = name2.lower()
-                    geom1_lower = geom1_name.lower()
-                    geom2_lower = geom2_name.lower()
-
-                    # Ignore robot self-contacts; still report world-body contacts using geom names.
-                    name1_ignored = (
-                        geom1_lower in self.IGNORED_COLLISION_GEOMS
-                        or body1 in robot_body_ids
-                        or (not geom1_name and (name1_lower in self.IGNORED_COLLISION_BODIES or not name1))
-                    )
-                    name2_ignored = (
-                        geom2_lower in self.IGNORED_COLLISION_GEOMS
-                        or body2 in robot_body_ids
-                        or (not geom2_name and (name2_lower in self.IGNORED_COLLISION_BODIES or not name2))
-                    )
-
-                    if name1_ignored and name2_ignored:
-                        continue  # Only robot/ground were involved
-
-                    # Record non-ignored geoms/bodies (prefer geom names for obstacles)
-                    if not name1_ignored:
-                        collision_bodies.add(geom1_name or name1)
-                    if not name2_ignored:
-                        collision_bodies.add(geom2_name or name2)
 
         # Restore original state
         data.qpos[:] = saved_qpos
@@ -732,6 +737,7 @@ def _arr_str(arr: np.ndarray, precision: int = 3, max_items: int = 8) -> str:
 def create_debug(
     enabled: bool = True,
     model=None,
+    control_every_n_steps: int = 1,
     frequency: bool = True,
     costs: bool = True,
     weights: bool = False,
@@ -747,6 +753,7 @@ def create_debug(
     Args:
         enabled: If False, returns None (no-op debug)
         model: MuJoCo model for visualization
+        control_every_n_steps: Number of sim steps per control (for rollout viz timing)
         frequency: Print control loop frequency
         costs: Print cost statistics
         weights: Print weight distribution
@@ -775,5 +782,6 @@ def create_debug(
     return MPPIDebug(
         flags=flags,
         mujoco_model=model,
+        control_every_n_steps=control_every_n_steps,
         print_every=print_every,
     )

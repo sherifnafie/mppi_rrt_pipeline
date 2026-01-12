@@ -11,21 +11,21 @@ BASE_DOFS = 3
 
 @dataclass
 class MPPIConfig:
-    horizon: int = 200
-    num_samples: int = 512
-    temperature: float = 2.0
+    horizon: int = 32
+    num_samples: int = 2048
+    temperature: float = 20.0
     noise_sigma: Union[float, Sequence[float], np.ndarray] = field(
         default_factory=lambda: np.array([
-            1.0,  # base x vel noise (m/s)   (<< 1.0 to avoid clipping)
-            1.0,  # base y vel noise (m/s)
-            0.8,  # base yaw vel noise (rad/s)
+            0.35,  # base x vel noise (m/s)   (<< 1.0 to avoid clipping)
+            0.35,  # base y vel noise (m/s)
+            0.35,  # base yaw vel noise (rad/s)
             0.15,  # arm joint noise (rad) - repeated to pad to nu
             0.15,
             0.15,
-            0.1,
-            0.1,
-            0.1,
-            0.1,
+            0.15,
+            0.15,
+            0.15,
+            0.15,
             0.1,
             0.1,
         ])
@@ -35,7 +35,7 @@ class MPPIConfig:
     collision_penalty: float = 1e9
     spill_penalty: float = 200.0
     terminal_weight: float = 30.0
-    desired_speed: float = 1.0  # meters per second along the path
+    desired_speed: float = 0.5  # meters per second along the path
     active_dofs: Optional[Sequence[int]] = None  # if set, only these qpos (and matching actuators) are used
     ee_body_name: Optional[str] = None  # used for spill/tilt cost; can be None to disable
 
@@ -48,10 +48,10 @@ class MPPIConfig:
         default_factory=lambda: np.array([60.0, 60.0, 15])  # yaw scaled down to reflect rad vs m
     )
 
-    # Arm pose cost: incentivize keeping arm in a tucked/default pose during navigation
-    # If None, MPPI will try to read a tucked pose from the model's custom numeric (tucked_arm_pose).
-    # This is the desired arm joint positions (for DOFs >= BASE_DOFS)
-    tucked_arm_pose: Optional[Sequence[float]] = None
+    # Arm pose cost: incentivize keeping arm in a tucked/default pose during navigation.
+    # Default is all zeros (straight arm up). Set to None to pull from model numeric (tucked_arm_pose).
+    # Values are padded/truncated to match the arm DOF count.
+    tucked_arm_pose: Optional[Sequence[float]] = field(default_factory=lambda: np.zeros(1, dtype=float))
     arm_pose_weight: float = 1.5  # weight for arm pose cost (keep tucked without fighting base tracking)
 
     # Near-goal behavior: switch from path-tracking to direct goal-seeking

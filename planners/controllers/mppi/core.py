@@ -77,7 +77,12 @@ class MPPI:
 
         # Setup debug (configured at top of this file)
         if DEBUG_ENABLED:
-            self.debug = create_debug(enabled=True, model=model, print_every=DEBUG_PRINT_EVERY)
+            self.debug = create_debug(
+                enabled=True,
+                model=model,
+                control_every_n_steps=control_every_n_steps,
+                print_every=DEBUG_PRINT_EVERY,
+            )
             self.debug.flags = DEBUG_FLAGS
         else:
             self.debug = None

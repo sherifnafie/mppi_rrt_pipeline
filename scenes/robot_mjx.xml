@@ -206,9 +206,9 @@
      <!-- Base mobility actuators (velocity control) -->
      <!-- kv is velocity gain: force = kv * (ctrl * gear - qvel). High kv ensures forcerange is reachable. -->
      <!-- gear scales ctrl so that ctrl=1 targets 0.1 m/s (or rad/s) instead of 1.0 -->
-    <velocity name="base_x_vel"     joint="base_x"     kv="200" gear="1.0" forcerange="-8 8" ctrlrange="-1 1"/>
-    <velocity name="base_y_vel"     joint="base_y"     kv="200" gear="1.0" forcerange="-8 8" ctrlrange="-1 1"/>
-    <velocity name="base_theta_vel" joint="base_theta" kv="200" gear="1.0" forcerange="-12 12" ctrlrange="-2 2"/>
+    <velocity name="base_x_vel"     joint="base_x"     kv="2000" gear="1.0" forcerange="-5000 5000" ctrlrange="-1 1"/>
+    <velocity name="base_y_vel"     joint="base_y"     kv="2000" gear="1.0" forcerange="-5000 5000" ctrlrange="-1 1"/>
+    <velocity name="base_theta_vel" joint="base_theta" kv="2000" gear="1.0" forcerange="-5000 5000" ctrlrange="-2 2"/>
 
 
      <!-- Arm actuators (velocity control) -->
