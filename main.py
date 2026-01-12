@@ -20,11 +20,11 @@ data  = mujoco.MjData(model)
 # === CONTROL FREQUENCY ===
 # Run MPPI every N simulation steps (1 = every step, 25 = every 25th step @ 0.1s intervals)
 # Lower = more responsive but slower sim; Higher = faster sim but less responsive
-CONTROL_EVERY_N_STEPS = 30
+CONTROL_EVERY_N_STEPS = 15
 
 # === RRT VISUALIZATION ===
 # Enable real-time RRT tree visualization during planning
-ENABLE_RRT_VISUALIZATION = True
+ENABLE_RRT_VISUALIZATION = False
 
 controller = BartenderController(model, data, model_name,
                                  control_every_n_steps=CONTROL_EVERY_N_STEPS)

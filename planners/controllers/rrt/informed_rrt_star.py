@@ -31,7 +31,7 @@ from scipy.spatial import KDTree
 
 # ============== RRT DEBUG CONFIGURATION ==============
 # Set to True to enable path debug plots (saves to /tmp/rrt_path_debug.png)
-DEBUG_PLOT_ENABLED = True
+DEBUG_PLOT_ENABLED = False
 # =====================================================
 
 # Import tree visualization from Evaluation module
@@ -141,7 +141,7 @@ class InformedRRTStar:
         self,
         model,
         step_size: float = 0.20,
-        max_iterations: int = 15000,
+        max_iterations: int = 1000,
         goal_tolerance: float = 0.2,
         max_nodes: int = 35000,
         seed: Optional[int] = None,
@@ -367,9 +367,10 @@ class InformedRRTStar:
             plot_rrt_path(result, title="RRT: from start to goal")
 
         # Plot tree visualization with ellipsoid (blue=start tree, red=goal tree)
-        plot_rrt_trees(self, path=result,
-                      title="RRT Trees: from start to goal",
-                      save_path="/tmp/rrt_trees.png")
+        if DEBUG_PLOT_ENABLED:
+            plot_rrt_trees(self, path=result,
+                          title="RRT Trees: from start to goal",
+                          save_path="/tmp/rrt_trees.png")
 
         return result
 

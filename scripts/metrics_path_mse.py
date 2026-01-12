@@ -156,7 +156,7 @@ def main() -> None:
     parser.add_argument("--goal-config", default="config/goals.yaml")
     parser.add_argument("--start-goal", default="serving_position2")
     parser.add_argument("--goal", default="serving_position1")
-    parser.add_argument("--control-every-n-steps", type=int, default=30)
+    parser.add_argument("--control-every-n-steps", type=int, default=15)
     parser.add_argument("--horizons", type=int, nargs="+", default=DEFAULT_HORIZONS)
     parser.add_argument("--rollouts", type=int, nargs="+", default=DEFAULT_ROLLOUTS)
     parser.add_argument("--fixed-rollouts", type=int, default=DEFAULT_FIXED_ROLLOUTS)

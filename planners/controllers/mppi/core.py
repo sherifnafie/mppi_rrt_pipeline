@@ -26,7 +26,7 @@ def _softmin_control(costs: jnp.ndarray, u_samples: jnp.ndarray, ctrl_mask: jnp.
 # Edit these settings to control debug output and visualization.
 # Set DEBUG_ENABLED = False to disable all debugging.
 
-DEBUG_ENABLED = False
+DEBUG_ENABLED = True
 DEBUG_PRINT_EVERY = 10  # Print stats every N steps
 
 DEBUG_FLAGS = DebugFlags(
@@ -485,10 +485,10 @@ class MPPI:
             if base_ref is None:
                 base_ref = qpos0[:BASE_DOFS]
 
-            # For arm: gentle interpolation towards target over the horizon
-            # This creates a soft drift rather than aggressive correction
+            # For arm: interpolate toward the target over the horizon so the nominal
+            # sequence actually drives the arm to the tucked pose during navigation.
             arm_alpha = min(1.0, i / max(1, self.cfg.horizon))
-            arm_ref = (1.0 - arm_alpha * 0.1) * current_arm + (arm_alpha * 0.1) * target_arm
+            arm_ref = (1.0 - arm_alpha) * current_arm + arm_alpha * target_arm
 
             # Combine base and arm refs
             full_ref = np.concatenate([base_ref, arm_ref])
