@@ -141,9 +141,9 @@ class InformedRRTStar:
         self,
         model,
         step_size: float = 0.20,
-        max_iterations: int = 10000,
+        max_iterations: int = 15000,
         goal_tolerance: float = 0.2,
-        max_nodes: int = 15000,
+        max_nodes: int = 35000,
         seed: Optional[int] = None,
         callback: Optional[Callable] = None,
     ):
@@ -168,12 +168,12 @@ class InformedRRTStar:
         self.callback = callback
 
         # RRT* parameters
-        self.gamma_rrt_star = 5.0
-        self.min_rrt_star_nodes = 100
+        self.gamma_rrt_star = 15.0
+        self.min_rrt_star_nodes = 5000
         self._yaw_weight = 0.3
 
         # Early termination parameters
-        self._stall_threshold = 5000  # Reasonable wait for improvement
+        self._stall_threshold = 10000  # terminate if no min_improvement in these many iterations
         self._min_improvement = 0.005  # 0.5% improvement threshold
 
         # MuJoCo collision detection setup
@@ -209,7 +209,10 @@ class InformedRRTStar:
         # Ellipsoid parameters for visualization (updated during planning)
         self.ellipsoid_center = None
         self.ellipsoid_c_best = np.inf
+        self.ellipsoid_c_best_initial = np.inf
         self.ellipsoid_c_min = 0.0
+        self.ellipsoid_c_min_xy = np.inf
+        self.ellipsoid_c_best_initial_xy = np.inf
         self.ellipsoid_angle = 0.0  # Rotation angle in XY plane
 
         # KD-trees
@@ -266,7 +269,10 @@ class InformedRRTStar:
         # Initialize ellipsoid parameters for visualization
         self.ellipsoid_center = (start[:2] + goal[:2]) / 2.0
         self.ellipsoid_c_min = c_min
+        self.ellipsoid_c_min_xy = np.linalg.norm(goal[:2] - start[:2])
         self.ellipsoid_c_best = np.inf
+        self.ellipsoid_c_best_initial = np.inf
+        self.ellipsoid_c_best_initial_xy = np.inf
         dir_xy = goal[:2] - start[:2]
         self.ellipsoid_angle = np.arctan2(dir_xy[1], dir_xy[0]) if np.linalg.norm(dir_xy) > 1e-6 else 0.0
 
@@ -306,6 +312,10 @@ class InformedRRTStar:
 
                 # Update ellipsoid for visualization (full cost, includes yaw)
                 self.ellipsoid_c_best = c_best
+                if np.isfinite(c_best) and not np.isfinite(self.ellipsoid_c_best_initial):
+                    self.ellipsoid_c_best_initial = c_best
+                if np.isfinite(c_best) and not np.isfinite(self.ellipsoid_c_best_initial_xy):
+                    self.ellipsoid_c_best_initial_xy = self._get_best_cost_xy()
 
                 # Track convergence
                 if np.isfinite(c_best):
@@ -387,6 +397,9 @@ class InformedRRTStar:
         self._best_path_cost = np.inf
         self._connection_edge_cost = np.inf
         self._informed_start_idx = None
+        self.ellipsoid_c_best_initial = np.inf
+        self.ellipsoid_c_min_xy = np.inf
+        self.ellipsoid_c_best_initial_xy = np.inf
 
         # Reset KD-trees
         self._kdtree_a = None
@@ -400,7 +413,7 @@ class InformedRRTStar:
             return
 
         # 100% uniform random sampling
-        margin = 3.0
+        margin = 9.0
         low = np.minimum(start, goal) - margin
         high = np.maximum(start, goal) + margin
         low[2], high[2] = -np.pi, np.pi
@@ -414,7 +427,7 @@ class InformedRRTStar:
             return
 
         # 100% uniform random sampling
-        margin = 3.0
+        margin = 9.0
         low = np.minimum(start, goal) - margin
         high = np.maximum(start, goal) + margin
         low[2], high[2] = -np.pi, np.pi
@@ -601,7 +614,7 @@ class InformedRRTStar:
         if np.isfinite(_c_best):
             x_rand = self._sample_ellipsoid(start, goal, _c_best, _c_min)
         else:
-            margin = 3.0
+            margin = 9.0
             low = np.minimum(start, goal) - margin
             high = np.maximum(start, goal) + margin
             low[2], high[2] = -np.pi, np.pi
@@ -640,6 +653,30 @@ class InformedRRTStar:
         if not self.goal_nodes:
             return self._best_path_cost if self._connected else np.inf
         return min(self.costs[idx] for idx in self.goal_nodes)
+
+    def _get_best_cost_xy(self):
+        """Get best XY-only path cost for visualization."""
+        if not self.goal_nodes:
+            return np.inf
+
+        best = np.inf
+        for idx in self.goal_nodes:
+            c = self._path_cost_xy(idx)
+            if c < best:
+                best = c
+        return best
+
+    def _path_cost_xy(self, idx):
+        """Compute XY-only cost from root to idx via parents."""
+        total = 0.0
+        curr = idx
+        while curr >= 0:
+            parent = self.parents[curr]
+            if parent < 0:
+                break
+            total += np.linalg.norm(self.nodes[curr][:2] - self.nodes[parent][:2])
+            curr = parent
+        return total
 
 
     def _sample_ellipsoid(self, start, goal, c_best, c_min):

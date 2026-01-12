@@ -67,6 +67,7 @@ class PlainRRTStar:
         # RRT* parameters
         self.gamma_rrt_star = 5.0
         self.min_rrt_star_nodes = 100
+        self._yaw_weight = 0.3
 
         # Early termination parameters
         self._stall_threshold = 5000
@@ -258,7 +259,7 @@ class PlainRRTStar:
 
     def _sample_random(self, start, goal):
         """Sample random configuration in workspace (uniform)."""
-        margin = 3.0
+        margin = 9.0
         low = np.minimum(start, goal) - margin
         high = np.maximum(start, goal) + margin
         low[2], high[2] = -np.pi, np.pi
@@ -272,10 +273,10 @@ class PlainRRTStar:
             return int(np.argmin(dists))
 
         if self._kdtree is None or n - self._kdtree_size >= self._kdtree_rebuild_interval:
-            self._kdtree = KDTree(self.nodes[:n, :2])
+            self._kdtree = KDTree(self._metric_points(self.nodes[:n]))
             self._kdtree_size = n
 
-        _, idx = self._kdtree.query(x[:2])
+        _, idx = self._kdtree.query(self._metric_point(x))
         return int(idx)
 
     def _near(self, x, exclude_idx):
@@ -288,7 +289,7 @@ class PlainRRTStar:
         radius = self.gamma_rrt_star * (np.log(n) / n) ** (1.0 / 3.0)
 
         if self._kdtree is not None and self._kdtree_size > 0:
-            near_indices = self._kdtree.query_ball_point(x[:2], radius)
+            near_indices = self._kdtree.query_ball_point(self._metric_point(x), radius)
             near_indices = [i for i in near_indices if i < n and i != exclude_idx]
         else:
             near_indices = [j for j in range(n) if j != exclude_idx and self._distance(self.nodes[j], x) <= radius]
@@ -362,13 +363,15 @@ class PlainRRTStar:
     def _distance(self, a, b):
         """Compute distance between configurations."""
         pos_dist = np.linalg.norm(a[:2] - b[:2])
-        yaw_dist = abs(self._wrap(b[2] - a[2]))
-        return math.hypot(pos_dist, 0.3 * yaw_dist)
+        yaw_diff = self._wrap(b[2] - a[2])
+        yaw_metric = 2.0 * abs(math.sin(0.5 * yaw_diff))
+        return math.hypot(pos_dist, self._yaw_weight * yaw_metric)
 
     def _collision_free(self, a, b):
         """Check if path from a to b is collision-free."""
         dist = np.linalg.norm(a[:2] - b[:2])
-        steps = max(2, int(dist / 0.05))
+        yaw_diff = abs(self._wrap(b[2] - a[2]))
+        steps = max(2, int(max(dist / 0.05, yaw_diff / 0.2)))
 
         for i in range(steps + 1):
             t = i / steps
@@ -503,6 +506,21 @@ class PlainRRTStar:
     def _wrap(self, a):
         """Wrap angle to [-pi, pi]."""
         return math.atan2(math.sin(a), math.cos(a))
+
+    def _metric_point(self, state):
+        """Embed SE(2) state into a metric space that respects angle wrap."""
+        return np.array([state[0], state[1],
+                         self._yaw_weight * math.sin(state[2]),
+                         self._yaw_weight * math.cos(state[2])])
+
+    def _metric_points(self, states):
+        """Vectorized metric embedding for KD-tree construction."""
+        return np.column_stack([
+            states[:, 0],
+            states[:, 1],
+            self._yaw_weight * np.sin(states[:, 2]),
+            self._yaw_weight * np.cos(states[:, 2]),
+        ])
 
     def _sanitize_state(self, s):
         """Sanitize state to [x, y, theta]."""

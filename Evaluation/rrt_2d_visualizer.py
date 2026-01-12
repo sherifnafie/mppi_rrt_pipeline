@@ -38,7 +38,8 @@ from planners.controllers.rrt.informed_rrt_star import InformedRRTStar
 # ==============================================================================
 
 
-def plot_ellipsoid(ax, center: np.ndarray, c_min: float, c_best: float, angle_rad: float):
+def plot_ellipsoid(ax, center: np.ndarray, c_min: float, c_best: float, angle_rad: float,
+                   color: str = 'purple', alpha: float = 0.08, label: str = 'Sampling Ellipsoid'):
     """Plot the informed sampling ellipsoid from planner parameters."""
     if not np.isfinite(c_best) or c_best <= c_min:
         return
@@ -56,12 +57,12 @@ def plot_ellipsoid(ax, center: np.ndarray, c_min: float, c_best: float, angle_ra
         height=2 * b,
         angle=angle_deg,
         fill=True,
-        facecolor='purple',
-        alpha=0.08,
-        edgecolor='purple',
+        facecolor=color,
+        alpha=alpha,
+        edgecolor=color,
         linewidth=2,
         linestyle='--',
-        label='Sampling Ellipsoid',
+        label=label,
         zorder=0
     )
     ax.add_patch(ellipse)
@@ -75,6 +76,7 @@ def plot_rrt_2d(
     save_path: str = "/tmp/rrt_2d.png",
     figsize: tuple = (12, 10),
     robot_radius: float = 0.35,
+    show_informed_only: bool = False,
 ):
     """
     Generate 2D visualization of RRT tree with path.
@@ -87,6 +89,7 @@ def plot_rrt_2d(
         save_path: Where to save the figure
         figsize: Figure size
         robot_radius: Robot footprint radius
+        show_informed_only: If True, plot only nodes added after informed phase starts
 
     Returns:
         fig, ax tuple
@@ -98,6 +101,7 @@ def plot_rrt_2d(
     parents_a = planner.parents[:planner.node_count]
     informed_start_idx = getattr(planner, "_informed_start_idx", None)
     use_informed_only = (
+        show_informed_only and
         informed_start_idx is not None and
         np.isfinite(getattr(planner, "ellipsoid_c_best", np.inf))
     )
@@ -116,8 +120,8 @@ def plot_rrt_2d(
                 zorder=2
             )
 
-    # Plot tree B edges (from goal) - Orange (omit for informed-only view)
-    if not use_informed_only and hasattr(planner, '_nodes_b') and planner._node_count_b > 0:
+    # Plot tree B edges (from goal) - Orange
+    if hasattr(planner, '_nodes_b') and planner._node_count_b > 0:
         nodes_b = planner._nodes_b[:planner._node_count_b]
         parents_b = planner._parents_b[:planner._node_count_b]
 
@@ -143,7 +147,7 @@ def plot_rrt_2d(
             label=f'Start Tree ({len(nodes_a_plot)} nodes)'
         )
 
-    if not use_informed_only and hasattr(planner, '_nodes_b') and planner._node_count_b > 0:
+    if hasattr(planner, '_nodes_b') and planner._node_count_b > 0:
         step = max(1, planner._node_count_b // 500)
         ax.scatter(
             nodes_b[::step, 0], nodes_b[::step, 1],
@@ -155,16 +159,33 @@ def plot_rrt_2d(
     start_pos = nodes_a[0] if len(nodes_a) > 0 else None
     goal_pos = planner._nodes_b[0] if hasattr(planner, '_nodes_b') and planner._node_count_b > 0 else None
 
-    if (planner.ellipsoid_center is not None and
-            np.isfinite(planner.ellipsoid_c_min) and
-            np.isfinite(planner.ellipsoid_c_best)):
-        plot_ellipsoid(
-            ax,
-            planner.ellipsoid_center,
-            planner.ellipsoid_c_min,
-            planner.ellipsoid_c_best,
-            planner.ellipsoid_angle
-        )
+    c_min_xy = getattr(planner, "ellipsoid_c_min_xy", np.inf)
+    c_best_initial_xy = getattr(planner, "ellipsoid_c_best_initial_xy", np.inf)
+    c_best_final = getattr(planner, "ellipsoid_c_best", np.inf)
+
+    if planner.ellipsoid_center is not None and np.isfinite(c_min_xy):
+        if np.isfinite(c_best_initial_xy):
+            plot_ellipsoid(
+                ax,
+                planner.ellipsoid_center,
+                c_min_xy,
+                c_best_initial_xy,
+                planner.ellipsoid_angle,
+                color='purple',
+                alpha=0.08,
+                label='Initial Informed Ellipsoid'
+            )
+        if np.isfinite(c_best_final):
+            plot_ellipsoid(
+                ax,
+                planner.ellipsoid_center,
+                c_min_xy,
+                c_best_final,
+                planner.ellipsoid_angle,
+                color='indigo',
+                alpha=0.06,
+                label='Final Informed Ellipsoid'
+            )
 
     # Plot final path - RED
     if path:
