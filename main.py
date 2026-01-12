@@ -24,7 +24,7 @@ CONTROL_EVERY_N_STEPS = 15
 
 # === RRT VISUALIZATION ===
 # Enable real-time RRT tree visualization during planning
-ENABLE_RRT_VISUALIZATION = False
+ENABLE_RRT_VISUALIZATION = True
 
 controller = BartenderController(model, data, model_name,
                                  control_every_n_steps=CONTROL_EVERY_N_STEPS)

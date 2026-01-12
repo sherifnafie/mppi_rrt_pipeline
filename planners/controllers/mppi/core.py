@@ -101,6 +101,7 @@ class MPPI:
         self.noise_sigma = self._prepare_noise_sigma(self.cfg.noise_sigma, active_dofs)
 
         self.ee_body_id = self._lookup_body_id(self.cfg.ee_body_name)
+        self.ee_upright_axis = self._prepare_upright_axis(self.cfg.ee_upright_axis)
 
         # Base tracking weights (for comparing base against reference trajectory)
         base_weight = np.asarray(self.cfg.base_tracking_weight, dtype=float)
@@ -153,6 +154,7 @@ class MPPI:
                     self.ctrl_to_qvel,
                     self.base_cost_weights,
                     self.ee_body_id,
+                    self.ee_upright_axis,
                     backend=rollout_backend,
                 )
                 self._rollout_fn_cpu = None
@@ -173,6 +175,7 @@ class MPPI:
                     self.ctrl_to_qvel,
                     self.base_cost_weights,
                     self.ee_body_id,
+                    self.ee_upright_axis,
                 )
         else:
             if DEBUG_ENABLED:
@@ -188,6 +191,7 @@ class MPPI:
                 self.ctrl_to_qvel,
                 self.base_cost_weights,
                 self.ee_body_id,
+                self.ee_upright_axis,
             )
 
     def _load_tucked_pose_from_model(self) -> Optional[np.ndarray]:
@@ -407,13 +411,36 @@ class MPPI:
         sigma = sigma * np.asarray(self.active_ctrl_mask, dtype=float)
         return jnp.asarray(sigma, dtype=jnp.float32)
 
+    def _prepare_upright_axis(
+        self,
+        axis: Optional[Sequence[float]],
+    ) -> np.ndarray:
+        """Normalize/validate the EE upright axis (body frame)."""
+        if axis is None:
+            axis_arr = np.array([0.0, 0.0, 1.0], dtype=float)
+        else:
+            axis_arr = np.asarray(axis, dtype=float).reshape(-1)
+            if axis_arr.size != 3:
+                print(f"[MPPI] Warning: ee_upright_axis size {axis_arr.size} != 3; defaulting to +Z.")
+                axis_arr = np.array([0.0, 0.0, 1.0], dtype=float)
+        norm = float(np.linalg.norm(axis_arr))
+        if norm < 1e-6:
+            print("[MPPI] Warning: ee_upright_axis is near-zero; defaulting to +Z.")
+            axis_arr = np.array([0.0, 0.0, 1.0], dtype=float)
+            norm = 1.0
+        return axis_arr / norm
+
     def _lookup_body_id(self, body_name: Optional[str]) -> Optional[int]:
         if not body_name:
             return None
         try:
-            return mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, body_name)
+            body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, body_name)
         except Exception:
             return None
+        if body_id < 0:
+            print(f"[MPPI] Warning: ee_body_name '{body_name}' not found; spill cost disabled.")
+            return None
+        return int(body_id)
 
     def _prepare_path(self, path: PathInput) -> Optional[jnp.ndarray]:
         """

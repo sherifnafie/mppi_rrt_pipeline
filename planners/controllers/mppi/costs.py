@@ -19,6 +19,7 @@ def build_rollout_fn(
     ctrl_to_qvel: jnp.ndarray,
     base_cost_weights: jnp.ndarray,
     ee_body_id: int,
+    ee_upright_axis: np.ndarray,
     backend: str | None = None,
 ):
     """
@@ -40,6 +41,8 @@ def build_rollout_fn(
     spill_penalty = jnp.asarray(cfg.spill_penalty, dtype=jnp.float32)
     terminal_weight = jnp.asarray(cfg.terminal_weight, dtype=jnp.float32)
     ee_id = ee_body_id if ee_body_id is not None else -1
+    ee_axis = jnp.asarray(ee_upright_axis, dtype=jnp.float32)
+    ee_axis = ee_axis / (jnp.linalg.norm(ee_axis) + 1e-8)
 
     ctrl_low = jnp.asarray(mjx_model.actuator_ctrlrange[:, 0], dtype=jnp.float32)
     ctrl_high = jnp.asarray(mjx_model.actuator_ctrlrange[:, 1], dtype=jnp.float32)
@@ -60,7 +63,8 @@ def build_rollout_fn(
 
     def spill_cost(xmat_row: jnp.ndarray) -> jnp.ndarray:
         rot = xmat_row.reshape(3, 3)
-        return jnp.maximum(0.0, 1.0 - rot[2, 2])
+        z_component = jnp.dot(rot[2, :], ee_axis)
+        return jnp.maximum(0.0, 1.0 - z_component)
 
     # Pre-define batched forward (vmapped) so MJX sees per-sample data.
     @jax.vmap
@@ -145,9 +149,10 @@ def build_rollout_fn(
 
             # Spill cost if ee_id is valid
             if ee_id >= 0:
-                # Vectorized spill cost: get z-component of up vector
+                # Vectorized spill cost: align configured EE axis with +world Z.
                 ee_xmat = data.xmat[:, ee_id, :].reshape(-1, 3, 3)
-                tilt = 1.0 - ee_xmat[:, 2, 2]
+                z_component = jnp.sum(ee_xmat[:, 2, :] * ee_axis[None, :], axis=1)
+                tilt = 1.0 - z_component
                 step_cost = step_cost + spill_penalty * jnp.maximum(0.0, tilt)
 
             cost_batch = cost_batch + step_cost
@@ -181,6 +186,7 @@ def build_rollout_fn_cpu(
     ctrl_to_qvel: jnp.ndarray,
     base_cost_weights: jnp.ndarray,
     ee_body_id: int,
+    ee_upright_axis: np.ndarray,
 ):
     """
     Slower CPU fallback using plain MuJoCo (no JAX/MJX available).
@@ -199,6 +205,12 @@ def build_rollout_fn_cpu(
     ctrl_to_qvel_np = np.asarray(ctrl_to_qvel, dtype=float)
     ctrl_low = np.asarray(model.actuator_ctrlrange[:, 0], dtype=float)
     ctrl_high = np.asarray(model.actuator_ctrlrange[:, 1], dtype=float)
+    ee_axis = np.asarray(ee_upright_axis, dtype=float)
+    ee_norm = np.linalg.norm(ee_axis)
+    if ee_norm < 1e-8:
+        ee_axis = np.array([0.0, 0.0, 1.0], dtype=float)
+    else:
+        ee_axis = ee_axis / ee_norm
 
     def interpolate_base(base_path_np: np.ndarray, path_distances: np.ndarray, s: float) -> np.ndarray:
         """
@@ -221,8 +233,8 @@ def build_rollout_fn_cpu(
 
     def spill_cost(xmat_row: np.ndarray) -> float:
         rot = xmat_row.reshape(3, 3)
-        up_world = rot[:, 2]
-        tilt = 1.0 - up_world[2]
+        z_component = float(np.dot(rot[2, :], ee_axis))
+        tilt = 1.0 - z_component
         return max(0.0, float(tilt))
 
     def rollout(qpos0, u_samples, base_path, path_distances, base_goal, s0, desired_speed, arm_target, arm_weight):

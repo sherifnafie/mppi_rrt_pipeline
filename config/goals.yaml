@@ -14,7 +14,10 @@ goals:
   bartender_scene_v2.xml:
     serving_position1:
       # Note: y was -1.50 which collided with bar_front, moved to -1.30
-      qpos: [1.93336488,-1.30221417,-1.88208571, -0.6064 , 0.6688, -1.8964, -1.2616, 2.3944, 0.3043, 0.1528, 0.0, 0.0]
+      qpos: [2.04895995, -1.29605436, -7.58621424, 0.33851655, -0.74796453,
+             0.05428528, 2.04335567, -0.08133537, 0.01492848, 0.10850009,
+             0.04018817, 0.01354900]
+             
       wait_for_arm: true
     serving_position2:
       # Note: theta was incorrectly -55.19 rad, should be ~1.36 rad (wrapped)
