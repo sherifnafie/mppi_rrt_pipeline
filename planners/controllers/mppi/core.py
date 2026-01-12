@@ -26,7 +26,7 @@ def _softmin_control(costs: jnp.ndarray, u_samples: jnp.ndarray, ctrl_mask: jnp.
 # Edit these settings to control debug output and visualization.
 # Set DEBUG_ENABLED = False to disable all debugging.
 
-DEBUG_ENABLED = True
+DEBUG_ENABLED = False
 DEBUG_PRINT_EVERY = 10  # Print stats every N steps
 
 DEBUG_FLAGS = DebugFlags(

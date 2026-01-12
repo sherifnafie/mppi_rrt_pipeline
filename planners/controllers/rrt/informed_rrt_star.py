@@ -3,12 +3,12 @@ Bidirectional Informed RRT* - Fast path finding with path optimization
 
 Algorithm:
 1. Phase 1 (Bidirectional RRT): Grow two trees until connected
-   - Both trees use plain RRT (nearest neighbor only, no rewiring)
+   - Both trees use RRT* (best-parent selection + rewiring)
    - No best-parent selection, no near-set computation
    - Fast exploration to find initial connection
 
-2. Phase 2 (RRT* Optimization): After connection, optimize path
-   - Enable best-parent selection and rewiring on tree A
+2. Phase 2 (Informed RRT* Optimization): After connection, optimize path
+   - Continue best-parent selection and rewiring (tree A) with informed sampling
    - Use uniform sampling to improve path cost
    - Early termination when improvement stalls
 
@@ -31,7 +31,7 @@ from scipy.spatial import KDTree
 
 # ============== RRT DEBUG CONFIGURATION ==============
 # Set to True to enable path debug plots (saves to /tmp/rrt_path_debug.png)
-DEBUG_PLOT_ENABLED = False
+DEBUG_PLOT_ENABLED = True
 # =====================================================
 
 # Import tree visualization from Evaluation module
@@ -121,7 +121,7 @@ def plot_rrt_path(path: List[dict], title: str = "RRT Path"):
     plt.show(block=True)
 
 logger = logging.getLogger("BiRRT")
-logger.setLevel(logging.WARNING)
+logger.setLevel(logging.INFO)
 if not logger.handlers:
     h = logging.StreamHandler()
     h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s: %(message)s"))
@@ -170,6 +170,7 @@ class InformedRRTStar:
         # RRT* parameters
         self.gamma_rrt_star = 5.0
         self.min_rrt_star_nodes = 100
+        self._yaw_weight = 0.3
 
         # Early termination parameters
         self._stall_threshold = 5000  # Reasonable wait for improvement
@@ -202,6 +203,8 @@ class InformedRRTStar:
         self._connection_idx_a = -1  # Index in tree A
         self._connection_idx_b = -1  # Index in tree B
         self._best_path_cost = np.inf
+        self._connection_edge_cost = np.inf  # Cost of edge between connection nodes
+        self._informed_start_idx = None
 
         # Ellipsoid parameters for visualization (updated during planning)
         self.ellipsoid_center = None
@@ -256,7 +259,7 @@ class InformedRRTStar:
         # Reset both trees
         self._reset_trees(start, goal)
 
-        c_min = np.linalg.norm(goal[:2] - start[:2])
+        c_min = self._distance(start, goal)
         prev_best_cost = np.inf
         stall_iterations = 0
 
@@ -301,7 +304,7 @@ class InformedRRTStar:
                 # Informed phase - optimize using ellipsoid sampling
                 c_best = self._get_best_cost()
 
-                # Update ellipsoid for visualization
+                # Update ellipsoid for visualization (full cost, includes yaw)
                 self.ellipsoid_c_best = c_best
 
                 # Track convergence
@@ -354,10 +357,9 @@ class InformedRRTStar:
             plot_rrt_path(result, title="RRT: from start to goal")
 
         # Plot tree visualization with ellipsoid (blue=start tree, red=goal tree)
-        if DEBUG_PLOT_ENABLED:
-            plot_rrt_trees(self, path=result,
-                          title="RRT Trees: from start to goal",
-                          save_path="/tmp/rrt_trees.png")
+        plot_rrt_trees(self, path=result,
+                      title="RRT Trees: from start to goal",
+                      save_path="/tmp/rrt_trees.png")
 
         return result
 
@@ -383,6 +385,8 @@ class InformedRRTStar:
         self._connection_idx_a = -1
         self._connection_idx_b = -1
         self._best_path_cost = np.inf
+        self._connection_edge_cost = np.inf
+        self._informed_start_idx = None
 
         # Reset KD-trees
         self._kdtree_a = None
@@ -402,7 +406,7 @@ class InformedRRTStar:
         low[2], high[2] = -np.pi, np.pi
         x_rand = self.rng.uniform(low, high)
 
-        self._extend_tree_a(x_rand)
+        self._extend_tree_a(x_rand, use_rrt_star=True)
 
     def _grow_tree_b(self, start, goal):
         """Grow tree B (from goal) using uniform random sampling."""
@@ -416,7 +420,7 @@ class InformedRRTStar:
         low[2], high[2] = -np.pi, np.pi
         x_rand = self.rng.uniform(low, high)
 
-        self._extend_tree_b(x_rand)
+        self._extend_tree_b(x_rand, use_rrt_star=True)
 
     def _extend_tree_a(self, x_rand, use_rrt_star=False):
         """
@@ -453,11 +457,17 @@ class InformedRRTStar:
             if use_rrt_star:
                 self._rewire_a(new_idx, near_indices)
 
-    def _extend_tree_b(self, x_rand):
+    def _extend_tree_b(self, x_rand, use_rrt_star: bool = False):
         """
-        Extend tree B towards x_rand with adaptive step size for tight spaces.
-        Always uses plain RRT mode (nearest neighbor only, no rewiring).
-        Tree B is only used during pre-connection phase.
+        Extend tree B towards x_rand (from goal side).
+
+        Args:
+            x_rand: Random sample to extend towards.
+            use_rrt_star: If True, use best-parent selection and rewiring (RRT*).
+                          If False, just use nearest neighbor (plain RRT).
+
+        Note:
+            This keeps the adaptive step-size fallback that helps escape tight spaces.
         """
         nearest_idx = self._nearest_b(x_rand)
         x_nearest = self._nodes_b[nearest_idx]
@@ -465,7 +475,7 @@ class InformedRRTStar:
 
         # Try full step first
         if self._collision_free(x_nearest, x_new):
-            self._add_node_to_tree_b(x_new, nearest_idx)
+            self._add_node_to_tree_b(x_new, nearest_idx, use_rrt_star=use_rrt_star)
             return True
 
         # If blocked, try smaller steps (helps escape tight spots)
@@ -474,28 +484,38 @@ class InformedRRTStar:
             x_try = x_nearest + diff * scale
             x_try[2] = self._wrap(x_try[2])
             if self._collision_free(x_nearest, x_try):
-                self._add_node_to_tree_b(x_try, nearest_idx)
+                self._add_node_to_tree_b(x_try, nearest_idx, use_rrt_star=use_rrt_star)
                 return True
 
         return False
 
-    def _add_node_to_tree_b(self, x_new, nearest_idx):
+    def _add_node_to_tree_b(self, x_new, nearest_idx, use_rrt_star: bool = False):
         """
         Helper to add a node to tree B.
-        Uses plain RRT mode (nearest neighbor only, no rewiring).
+
+        Args:
+            x_new: New state to insert.
+            nearest_idx: Nearest node index (fallback parent).
+            use_rrt_star: If True, do best-parent selection + rewiring (RRT*).
         """
         new_idx = self._node_count_b
         self._nodes_b[new_idx] = x_new
         self._children_b[new_idx] = []
 
-        # Plain RRT mode: just use nearest neighbor as parent (no best-parent, no rewiring)
-        parent_idx = nearest_idx
-        new_cost = self._costs_b[nearest_idx] + self._distance(self._nodes_b[nearest_idx], x_new)
+        if use_rrt_star:
+            near_indices = self._near_b(x_new, new_idx)
+            parent_idx, new_cost = self._choose_parent_b(x_new, nearest_idx, near_indices)
+        else:
+            parent_idx = nearest_idx
+            new_cost = self._costs_b[nearest_idx] + self._distance(self._nodes_b[nearest_idx], x_new)
 
         self._parents_b[new_idx] = parent_idx
         self._costs_b[new_idx] = new_cost
         self._children_b[parent_idx].append(new_idx)
         self._node_count_b += 1
+
+        if use_rrt_star:
+            self._rewire_b(new_idx, near_indices)
 
     def _try_connect_trees(self):
         """Try to connect the two trees by finding close node pairs."""
@@ -520,6 +540,7 @@ class InformedRRTStar:
                         self._connected = True
                         self._connection_idx_a = i
                         self._connection_idx_b = nearest_b
+                        self._connection_edge_cost = self._distance(node_a, node_b)
                         self._best_path_cost = cost
 
                         # Add goal nodes from the connection
@@ -543,7 +564,12 @@ class InformedRRTStar:
         parent_in_a = self._connection_idx_a
         for i, node in enumerate(path_b):
             if i == 0:
-                continue  # Skip the connection node itself (might be duplicate)
+                # Only skip if the node is effectively identical to the connection node in tree A
+                if np.linalg.norm(node[:2] - self.nodes[parent_in_a][:2]) < 1e-6:
+                    continue
+                if not self._collision_free(self.nodes[parent_in_a], node):
+                    logger.warning("Connection edge became invalid during merge; aborting merge")
+                    return
 
             new_idx = self.node_count
             if new_idx >= self.max_nodes:
@@ -560,21 +586,27 @@ class InformedRRTStar:
         # Mark the final node as reaching goal
         if self.node_count > 0:
             self.goal_nodes.append(self.node_count - 1)
+        self._informed_start_idx = self.node_count
 
     def _grow_tree_informed(self, start, goal, _c_best, _c_min):
         """
-        Grow tree A using uniform random sampling (after connection).
+        Grow tree A using informed sampling after the trees have been connected.
         Uses RRT* mode: best-parent selection and rewiring enabled.
         """
         if self.node_count >= self.max_nodes:
             return
 
-        # 100% uniform random sampling
-        margin = 3.0
-        low = np.minimum(start, goal) - margin
-        high = np.maximum(start, goal) + margin
-        low[2], high[2] = -np.pi, np.pi
-        x_rand = self.rng.uniform(low, high)
+        # Informed sampling: once we have a finite best cost, sample inside the prolate ellipsoid;
+        # otherwise fall back to uniform sampling to find/seed better solutions.
+        if np.isfinite(_c_best):
+            x_rand = self._sample_ellipsoid(start, goal, _c_best, _c_min)
+        else:
+            margin = 3.0
+            low = np.minimum(start, goal) - margin
+            high = np.maximum(start, goal) + margin
+            low[2], high[2] = -np.pi, np.pi
+            x_rand = self.rng.uniform(low, high)
+
 
         # After connection: use RRT* mode for path optimization
         self._extend_tree_a(x_rand, use_rrt_star=True)
@@ -601,13 +633,14 @@ class InformedRRTStar:
         """Compute cost of path through connection point."""
         if not self._connected:
             return np.inf
-        return self.costs[self._connection_idx_a] + self._costs_b[self._connection_idx_b]
+        return self.costs[self._connection_idx_a] + self._connection_edge_cost + self._costs_b[self._connection_idx_b]
 
     def _get_best_cost(self):
         """Get cost of best solution found so far."""
         if not self.goal_nodes:
             return self._best_path_cost if self._connected else np.inf
         return min(self.costs[idx] for idx in self.goal_nodes)
+
 
     def _sample_ellipsoid(self, start, goal, c_best, c_min):
         """
@@ -647,12 +680,8 @@ class InformedRRTStar:
         # Final position
         xy = center_xy + x_rotated
 
-        # Theta: interpolate between start and goal theta with some noise
-        theta_start = start[2]
-        theta_goal = goal[2]
-        theta_diff = self._wrap(theta_goal - theta_start)
-        t = self.rng.uniform(0, 1)
-        theta = self._wrap(theta_start + t * theta_diff + self.rng.uniform(-0.3, 0.3))
+        # Theta: uniform sampling to preserve coverage in orientation space
+        theta = self.rng.uniform(-np.pi, np.pi)
 
         return np.array([xy[0], xy[1], theta])
 
@@ -679,10 +708,10 @@ class InformedRRTStar:
             return int(np.argmin(dists))
 
         if self._kdtree_a is None or n - self._kdtree_size_a >= self._kdtree_rebuild_interval:
-            self._kdtree_a = KDTree(self.nodes[:n, :2])
+            self._kdtree_a = KDTree(self._metric_points(self.nodes[:n]))
             self._kdtree_size_a = n
 
-        _, idx = self._kdtree_a.query(x[:2])
+        _, idx = self._kdtree_a.query(self._metric_point(x))
         return int(idx)
 
     def _near_a(self, x, exclude_idx):
@@ -694,7 +723,7 @@ class InformedRRTStar:
         radius = self.gamma_rrt_star * (np.log(n) / n) ** (1.0 / 3.0)
 
         if self._kdtree_a is not None and self._kdtree_size_a > 0:
-            near_indices = self._kdtree_a.query_ball_point(x[:2], radius)
+            near_indices = self._kdtree_a.query_ball_point(self._metric_point(x), radius)
             near_indices = [i for i in near_indices if i < n and i != exclude_idx]
         else:
             near_indices = [j for j in range(n) if j != exclude_idx and self._distance(self.nodes[j], x) <= radius]
@@ -754,10 +783,10 @@ class InformedRRTStar:
             return int(np.argmin(dists))
 
         if self._kdtree_b is None or n - self._kdtree_size_b >= self._kdtree_rebuild_interval:
-            self._kdtree_b = KDTree(self._nodes_b[:n, :2])
+            self._kdtree_b = KDTree(self._metric_points(self._nodes_b[:n]))
             self._kdtree_size_b = n
 
-        _, idx = self._kdtree_b.query(x[:2])
+        _, idx = self._kdtree_b.query(self._metric_point(x))
         return int(idx)
 
     def _near_b(self, x, exclude_idx):
@@ -769,7 +798,7 @@ class InformedRRTStar:
         radius = self.gamma_rrt_star * (np.log(n) / n) ** (1.0 / 3.0)
 
         if self._kdtree_b is not None and self._kdtree_size_b > 0:
-            near_indices = self._kdtree_b.query_ball_point(x[:2], radius)
+            near_indices = self._kdtree_b.query_ball_point(self._metric_point(x), radius)
             near_indices = [i for i in near_indices if i < n and i != exclude_idx]
         else:
             near_indices = [j for j in range(n) if j != exclude_idx and self._distance(self._nodes_b[j], x) <= radius]
@@ -835,13 +864,15 @@ class InformedRRTStar:
     def _distance(self, a, b):
         """Compute distance between configurations."""
         pos_dist = np.linalg.norm(a[:2] - b[:2])
-        yaw_dist = abs(self._wrap(b[2] - a[2]))
-        return math.hypot(pos_dist, 0.3 * yaw_dist)
+        yaw_diff = self._wrap(b[2] - a[2])
+        yaw_metric = 2.0 * abs(math.sin(0.5 * yaw_diff))
+        return math.hypot(pos_dist, self._yaw_weight * yaw_metric)
 
     def _collision_free(self, a, b):
         """Check if path from a to b is collision-free."""
         dist = np.linalg.norm(a[:2] - b[:2])
-        steps = max(2, int(dist / 0.05))
+        yaw_diff = abs(self._wrap(b[2] - a[2]))
+        steps = max(2, int(max(dist / 0.05, yaw_diff / 0.2)))
 
         for i in range(steps + 1):
             t = i / steps
@@ -1018,99 +1049,6 @@ class InformedRRTStar:
 
         return dense_path
 
-    def _densify_path_cubic(self, path, spacing=0.05):
-        """
-        Densify a sparse path using piecewise Catmull-Rom cubic interpolation.
-
-        This creates a smooth trajectory that:
-        1. Passes EXACTLY through all RRT nodes
-        2. Uses cubic Hermite interpolation between each pair of consecutive nodes
-        3. Computes tangents using Catmull-Rom formula (based on neighboring nodes)
-        4. Stays close to the straight-line edges between nodes (no wild oscillations)
-
-        The Catmull-Rom spline is C1 continuous (smooth tangents) and passes through
-        all control points while following them closely.
-
-        IMPORTANT: Yaw values are kept UNWRAPPED (continuous) to avoid discontinuities
-        at ±π. This means yaw can exceed [-π, π] but changes smoothly.
-
-        Args:
-            path: numpy array of shape (n, 3) with [x, y, yaw] waypoints
-            spacing: desired distance between output waypoints (meters)
-
-        Returns:
-            Dense path as numpy array of shape (m, 3) with CONTINUOUS (unwrapped) yaw
-        """
-        if len(path) <= 1:
-            return path
-
-        path = np.array(path)
-        n = len(path)
-
-        # For 2 waypoints, use linear interpolation with proper yaw handling
-        if n == 2:
-            return self._densify_two_points(path[0], path[1], spacing)
-
-        # Unwrap yaw angles to make them continuous (avoid jumps at ±π)
-        path_continuous = path.copy()
-        path_continuous[:, 2] = self._unwrap_angles(path[:, 2])
-
-        # Compute tangents at each node using Catmull-Rom formula
-        # Tangent at node i = (P[i+1] - P[i-1]) / 2 (scaled by tau=0.5 for standard Catmull-Rom)
-        tangents = np.zeros_like(path_continuous)
-
-        # Interior nodes: use central difference
-        for i in range(1, n - 1):
-            tangents[i] = 0.5 * (path_continuous[i + 1] - path_continuous[i - 1])
-
-        # Endpoint tangents: use one-sided differences
-        tangents[0] = path_continuous[1] - path_continuous[0]
-        tangents[-1] = path_continuous[-1] - path_continuous[-2]
-
-        # Build dense path segment by segment
-        dense_points = []
-
-        for i in range(n - 1):
-            # Hermite basis functions for cubic interpolation
-            # H(t) = h00(t)*p0 + h10(t)*m0 + h01(t)*p1 + h11(t)*m1
-            # where h00(t) = 2t³-3t²+1, h10(t) = t³-2t²+t, h01(t) = -2t³+3t², h11(t) = t³-t²
-
-            p0 = path_continuous[i]
-            p1 = path_continuous[i + 1]
-            m0 = tangents[i]
-            m1 = tangents[i + 1]
-
-            # Compute segment length for determining number of samples
-            segment_length = np.linalg.norm(p1[:2] - p0[:2])
-            num_segment_points = max(2, int(segment_length / spacing) + 1)
-
-            # Don't include endpoint (will be start of next segment) except for last segment
-            if i < n - 2:
-                t_values = np.linspace(0, 1, num_segment_points)[:-1]
-            else:
-                t_values = np.linspace(0, 1, num_segment_points)
-
-            for t in t_values:
-                # Cubic Hermite basis functions
-                t2 = t * t
-                t3 = t2 * t
-                h00 = 2*t3 - 3*t2 + 1
-                h10 = t3 - 2*t2 + t
-                h01 = -2*t3 + 3*t2
-                h11 = t3 - t2
-
-                # Interpolated point
-                point = h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1
-                dense_points.append(point)
-
-        dense_path = np.array(dense_points)
-
-        # Ensure exact start and end points
-        dense_path[0] = path_continuous[0]
-        dense_path[-1, :2] = path_continuous[-1, :2]
-
-        return dense_path
-
     def _densify_two_points(self, start, goal, spacing):
         """
         Densify a path between two points with proper yaw interpolation.
@@ -1156,6 +1094,21 @@ class InformedRRTStar:
     def _wrap(self, a):
         """Wrap angle to [-pi, pi]."""
         return math.atan2(math.sin(a), math.cos(a))
+
+    def _metric_point(self, state):
+        """Embed SE(2) state into a metric space that respects angle wrap."""
+        return np.array([state[0], state[1],
+                         self._yaw_weight * math.sin(state[2]),
+                         self._yaw_weight * math.cos(state[2])])
+
+    def _metric_points(self, states):
+        """Vectorized metric embedding for KD-tree construction."""
+        return np.column_stack([
+            states[:, 0],
+            states[:, 1],
+            self._yaw_weight * np.sin(states[:, 2]),
+            self._yaw_weight * np.cos(states[:, 2]),
+        ])
 
     def _sanitize_state(self, s):
         """Sanitize state to [x, y, theta]."""
