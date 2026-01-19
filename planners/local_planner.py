@@ -110,8 +110,8 @@ class LocalPlanner:
         return distance < threshold
 
     def is_goal_reached(self, current_state, goal_qpos, wait_for_arm=True,
-                        base_pos_threshold=0.1, base_yaw_threshold=0.15,
-                        arm_threshold=0.1):
+                        base_pos_threshold=0.1, base_yaw_threshold=0.1,
+                        arm_threshold=0.033):
         """
         Check if robot has reached a goal (full pose check).
 

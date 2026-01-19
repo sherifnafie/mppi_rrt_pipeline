@@ -121,7 +121,6 @@
       <body name="stool_r3" pos="0.5 2.7 0"  euler="1.5708 0 0"> <geom type="mesh" mesh="stool_mesh" material="stool_mat" mass="10"/> </body>
       <body name="stool_r4" pos="1.5 2.7 0"  euler="1.5708 0 0"> <geom type="mesh" mesh="stool_mesh" material="stool_mat" mass="10"/> </body>
 
-
       <!-- 3. LEFT BAR -->
       <body name="bar_left" pos="-2.0 0 0.5">
         <geom type="box" size="0.3 1.7 0.5" material="bar_base_mat" mass="1000"/>

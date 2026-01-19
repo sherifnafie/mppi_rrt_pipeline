@@ -238,7 +238,7 @@ class MPPI:
         current_base = qpos0[:BASE_DOFS]
         base_goal_arr = np.asarray(base_goal, dtype=float)
         base_dist = np.linalg.norm(current_base[:2] - base_goal_arr[:2])
-        near_goal = (remaining_dist <= self.cfg.near_goal_distance) or (base_dist <= self.cfg.near_goal_distance)
+        near_goal = base_dist <= self.cfg.near_goal_distance
         if near_goal != self._was_near_goal and self.debug is not None:
             if near_goal:
                 print(f"[MPPI] Entering near-goal mode (remaining {remaining_dist:.3f} m, base_dist {base_dist:.3f} m)")

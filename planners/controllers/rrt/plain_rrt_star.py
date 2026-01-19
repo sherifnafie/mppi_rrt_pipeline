@@ -124,7 +124,7 @@ class PlainRRTStar:
         # Check for direct path first
         if self._collision_free(start, goal):
             logger.info("Direct path is collision-free")
-            dense = self._densify_two_points(start, goal, spacing=0.05)
+            dense = self._densify_two_points(start, goal, spacing=0.005)
             return [{"base": s} for s in dense]
 
         # Reset tree
@@ -240,7 +240,7 @@ class PlainRRTStar:
         logger.info(f"Path: {len(path)} waypoints -> {len(smoothed)} after smoothing")
 
         # Densify with linear interpolation
-        dense = self._densify_path(smoothed, spacing=0.05)
+        dense = self._densify_path(smoothed, spacing=0.005)
         logger.info(f"Path: {len(smoothed)} waypoints -> {len(dense)} after densification")
 
         return [{"base": s} for s in dense]

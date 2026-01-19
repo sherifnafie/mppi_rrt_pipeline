@@ -242,7 +242,7 @@ class InformedRRTStar:
         if self._collision_free(start, goal):
             logger.info("Direct path is collision-free - using densified straight line path")
             # Densify with proper yaw interpolation (shortest path)
-            dense = self._densify_two_points(start, goal, spacing=0.05)
+            dense = self._densify_two_points(start, goal, spacing=0.005)
             result = [{"base": s} for s in dense]
             if DEBUG_PLOT_ENABLED:
                 plot_rrt_path(result, title="DIRECT: from start to goal")
@@ -356,7 +356,7 @@ class InformedRRTStar:
         logger.info(f"Path: {len(path)} waypoints -> {len(smoothed)} after smoothing")
 
         # Densify path using linear interpolation between waypoints
-        dense = self._densify_path_linear(smoothed, spacing=0.05)
+        dense = self._densify_path_linear(smoothed, spacing=0.005)
 
         logger.info(f"Path: {len(smoothed)} waypoints -> {len(dense)} after linear densification")
 

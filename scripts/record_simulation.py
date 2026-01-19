@@ -463,7 +463,7 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  %(prog)s --goals serving_position2 serving_position1 serving_position4 serving_position5 serving_position3 --timeout 120 --output my_simulation.mp4 --scene scenes/bartender_scene_v2.xml
+  %(prog)s --goals serving_position2 serving_position1 serving_position4 serving_position5 serving_position3 --timeout 120 --output my_simulation.mp4 --scene scenes/bartender_scene_v2.xml --multi-cam
   %(prog)s --goals serving_position1 --timeout 30 --output recording.mp4
   %(prog)s --scene scenes/simple_scene.xml --goals serving_position
         """
