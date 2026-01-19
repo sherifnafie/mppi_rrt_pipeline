@@ -40,7 +40,7 @@ _project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
 import sys
 if _project_root not in sys.path:
     sys.path.insert(0, _project_root)
-from Evaluation.rrt_tree_visualizer import plot_rrt_trees, plot_rrt_full_analysis
+from evaluation.rrt_tree_visualizer import plot_rrt_trees, plot_rrt_full_analysis
 
 
 def plot_rrt_path(path: List[dict], title: str = "RRT Path"):

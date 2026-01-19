@@ -1,33 +1,29 @@
-# Bartender Robot - MPPI + RRT* Motion Planning
+# Bartender Robot Motion Planning
 
-Framework for bartender robot motion planning with modular global and local planners.
+Hierarchical motion planning for a mobile manipulator using the [Google Robot](https://github.com/google-deepmind/mujoco_menagerie/tree/main/google_robot) in MuJoCo.
 
-## Architecture
+- **Global Planner**: Bidirectional Informed RRT* for collision-free base paths
+- **Local Planner**: MPPI with GPU-accelerated rollouts (12k samples/step via JAX + MJX)
+- **Constraints**: Collision avoidance, spill prevention, tucked arm pose
+
+## Structure
 
 ```
-├── main.py                     # Entry point with MuJoCo simulation
-├── controller.py               # Coordinates global and local planners
-├── planners/
-│   ├── global_planner.py       # RRT* path planning
-│   ├── local_planner.py        # MPPI trajectory tracking
-│   └── controllers/mppi/       # MPPI implementation (core, costs, config)
-├── config/goals.yaml           # Goal configurations per scene
-├── scenes/
-│   ├── *.xml                   # MuJoCo scene and robot definitions
-│   └── assets/                 # 3D models and textures
-└── utils/visualizer.py         # Path visualization in viewer
+main.py                      # Entry point with MuJoCo viewer
+controller.py                # Coordinates global/local planners
+planners/
+├── global_planner.py        # Bidirectional Informed RRT*
+├── local_planner.py         # MPPI trajectory tracking
+└── controllers/mppi/        # MPPI core, costs, config
+scenes/                      # MuJoCo XMLs and mesh assets
+config/goals.yaml            # Goal configurations
 ```
-
-**Flow**: Global planner (RRT*) computes waypoint path → Local planner (MPPI) tracks path with collision avoidance → Controller applies control to MuJoCo simulation
 
 ## Usage
 
-Install dependencies:
 ```bash
 pip install -r requirements.txt
-```
-
-Run the simulation:
-```bash
 python main.py
 ```
+
+![demo](demo_screenshot.png)
