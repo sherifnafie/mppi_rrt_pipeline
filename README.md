@@ -26,4 +26,10 @@ pip install -r requirements.txt
 python main.py
 ```
 
+## Demo
+
+<video src="https://github.com/sherifnafie/mppi_rrt_pipeline/releases/download/video/demo.mp4" controls width="100%"></video>
+
+[Direct video link](https://github.com/sherifnafie/mppi_rrt_pipeline/releases/download/video/demo.mp4)
+
 ![demo](demo_screenshot.png)
