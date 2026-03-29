@@ -26,4 +26,8 @@ pip install -r requirements.txt
 python main.py
 ```
 
+## Demo
+
+https://github.com/sherifnafie/mppi_rrt_pipeline/releases/download/video/demo.mp4
+
 ![demo](demo_screenshot.png)
